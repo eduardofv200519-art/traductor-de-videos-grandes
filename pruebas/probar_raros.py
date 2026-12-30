@@ -184,6 +184,12 @@ def oido_falso(d, monkey):
     finally: motor.Oido, motor._modelo_whisper = guardado
     t = [l.texto for l in p.lineas]; assert len(t) >= 24 and t == ["Where is the car?", "I left it outside."] * (len(t) // 2) and all(a.inicio < b.inicio for a, b in zip(p.lineas, p.lineas[1:])), t
     assert not list(p.carpeta.glob("*.wav")); return [a for a in avisos if "OJO" in a or "procesador" in a]
+@caso("recién instalado: sabe dónde guardar los modelos sin haber cargado nada más", "e")
+def _(d):
+    listo = d / "thewhisper-large-v3-turbo"; listo.mkdir()
+    r = subprocess.run([sys.executable, "-c", "import motor; print(motor._modelo_whisper('large-v3-turbo', print, print, None))"],
+                       cwd=Path(motor.__file__).parent, env={**os.environ, "HF_HOME": str(d)}, capture_output=True, text=True)
+    assert r.stdout.strip() == str(listo), r.stderr[-400:]
 @caso("el segundo modelo falla en el segundo trozo: repite ese trozo con el otro", "e")
 def _(d):
     veces = []

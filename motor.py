@@ -465,7 +465,7 @@ def _nucleos() -> int:
 
 def _descargar_modelo(repo: str, version: str | None, archivos: list[str], avisar, progreso, cancelar) -> Path:
     """Devuelve la carpeta de un modelo. Si no está, lo baja mostrando el avance."""
-    import huggingface_hub
+    import huggingface_hub.constants
     try:   # ya descargado: no hace falta internet
         carpeta = Path(huggingface_hub.snapshot_download(repo, revision=version, allow_patterns=archivos, local_files_only=True))
         if all((carpeta / n).exists() for n in archivos if "*" not in n):
@@ -504,14 +504,14 @@ def _descargar_modelo(repo: str, version: str | None, archivos: list[str], avisa
 
 
 def _en_cache(repo: str) -> Path:
-    import huggingface_hub
+    import huggingface_hub.constants
     return Path(huggingface_hub.constants.HF_HUB_CACHE) / f"models--{repo.replace('/', '--')}"
 
 
 def _modelo_whisper(modelo: str, avisar, progreso, cancelar) -> str:
     """La carpeta del modelo, listo para usar. El recomendado se publica en otro formato: se convierte una sola vez."""
     import faster_whisper.utils as fw
-    import huggingface_hub
+    import huggingface_hub.constants
     if modelo != "large-v3-turbo":
         return str(_descargar_modelo(fw._MODELS.get(modelo, modelo), None, ["config.json", "model.bin", "tokenizer.json", "preprocessor_config.*", "vocabulary.*"],
                                      avisar, progreso, cancelar))
