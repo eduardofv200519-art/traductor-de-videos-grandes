@@ -447,7 +447,8 @@ def con_momentos(palabras, guia):
 
 def oidas(nombres, grupo):
     """Trozo a trozo, lo que oyó cada uno, y los momentos en que hay voz."""
-    guias = leidas("e1", grupo) if any(n[0] in "xyz" for n in nombres) else [None] * 999
+    guia = next((g for g in ("e1", "t1") if (SALIDAS / g / f"{grupo}.json").exists()), None) if any(n[0] in "xyz" for n in nombres) and len(nombres) > 1 else None
+    guias = leidas(guia, grupo) if guia else [None] * 999
     for guia, *partes in zip(guias, *(leidas(n, grupo) for n in nombres)):
         escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
         if guia:
