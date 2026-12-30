@@ -58,68 +58,42 @@ def _espectro(onda: np.ndarray, filtros: np.ndarray) -> np.ndarray:
 
 # ----------------------------------------------------------------- el modelo
 
-def aligerar(origen: Path, destino: Path, progreso=lambda parte: None) -> None:
-    """Guarda el modelo con sus tablas grandes en 8 bits: ocupa la mitad, en el disco y en la memoria."""
-    import mlx.core as mx
-    pesos, salida = mx.load(str(origen)), {}
-    for n, nombre in enumerate(sorted(pesos)):
-        p = pesos.pop(nombre)
-        if nombre.startswith("preprocessor.") or nombre.endswith("num_batches_tracked"):
-            continue
-        if p.ndim == 3 and p.shape[2] == 1 and "pointwise" in nombre:
-            p = p[:, :, 0]
-        if p.ndim == 2 and nombre.endswith(".weight") and p.shape[1] % 64 == 0 and "embedding" not in nombre and "aux_ctc" not in nombre:
-            raiz = nombre.removesuffix("weight")
-            p, salida[f"{raiz}scales"], salida[f"{raiz}biases"] = mx.quantize(p, group_size=64, bits=8)
-            mx.eval(p, salida[f"{raiz}scales"], salida[f"{raiz}biases"])
-        else:
-            mx.eval(p)
-        salida[nombre] = p
-        progreso((n + 1) / (n + 1 + len(pesos)))
-    mx.save_safetensors(str(destino), salida)
-
-
 class Cohere:
+    """Lee la versión en 8 bits que publica mlx-community: ocupa la mitad que la original y oye lo mismo."""
+
     def __init__(self, carpeta: str | Path):
         import mlx.core as mx
         from tokenizers import Tokenizer
         carpeta = Path(carpeta)
-        mx.set_cache_limit(1 << 30)   # si no, MLX se guarda toda la memoria que ha ido usando
+        mx.set_cache_limit(1 << 30)   # si no, MLX se queda con toda la memoria que ha ido usando
         self.mx, c = mx, json.loads((carpeta / "config.json").read_text("utf-8"))
         self.co, self.de, a = c["encoder_config"], c["decoder_config"], c["alignment_head_config"]
         self.capa_letras, self.capa_bordes, self.saltos = a["word_timestamp_layer"], a["word_boundary_layer"], a["word_boundary_dilations"]
         self.principio, self.fin = c["decoder_start_token_id"], c["eos_token_id"]
         self.fichas = Tokenizer.from_file(str(carpeta / "tokenizer.json"))
         self.letras = Tokenizer.from_file(str(carpeta / "alignment_tokenizer" / "tokenizer.json"))
-        self.nada = self.letras.token_to_id("▁")
-        self.filtros, self.p = _filtros(), {}
-        for archivo in sorted(carpeta.glob("model*.safetensors")):
-            self.p.update(mx.load(str(archivo)))
-        procesador = mx.default_device() == mx.Device(mx.cpu)   # solo para las pruebas: ahí el formato corto va lentísimo
-        for nombre, p in self.p.items():
-            if procesador and p.dtype == mx.bfloat16:
-                p = p.astype(mx.float32)
-            if p.ndim == 4 or p.ndim == 3 and not nombre.startswith("preprocessor."):   # MLX pone los canales al final
-                p = p.transpose(0, 2, 3, 1) if p.ndim == 4 else p.transpose(0, 2, 1)
-            self.p[nombre] = p
-        self.tipo = self.p["encoder.final_norm.weight"].dtype
+        self.nada, self.filtros = self.letras.token_to_id("▁"), _filtros()
+        self.p = mx.load(str(carpeta / "model.safetensors"))
+        self.tipo = self.p["model.encoder.out_norm.weight"].dtype
 
     # --- las piezas
 
-    def _lineal(self, nombre, x):
+    def _por(self, nombre, x):
+        """x por la tabla de pesos, que puede venir en 8 bits."""
         p, escalas = self.p[f"{nombre}.weight"], self.p.get(f"{nombre}.scales")
-        if escalas is not None:
-            x = self.mx.quantized_matmul(x, p, escalas, self.p[f"{nombre}.biases"], transpose=True, group_size=64, bits=8)
-        else:
-            x = x @ (p[:, 0] if p.ndim == 3 else p).T
-        return x + self.p[f"{nombre}.bias"] if f"{nombre}.bias" in self.p else x
+        if escalas is None:
+            return x @ (p[:, 0] if p.ndim == 3 else p).T
+        return self.mx.quantized_matmul(x, p, escalas, self.p[f"{nombre}.biases"], transpose=True, group_size=64, bits=8)
+
+    def _lineal(self, nombre, x):
+        sesgo = self.p.get(f"{nombre}.bias")
+        return self._por(nombre, x) if sesgo is None else self._por(nombre, x) + sesgo
 
     def _norma(self, nombre, x):
         return self.mx.fast.rms_norm(x, self.p[f"{nombre}.weight"], self.co["rms_norm_eps"])
 
     def _conv(self, nombre, x, **opciones):
-        p = self.p[f"{nombre}.weight"].astype(x.dtype)
-        return (self.mx.conv1d if x.ndim == 3 else self.mx.conv2d)(x, p, **opciones) + self.p[f"{nombre}.bias"].astype(x.dtype)
+        return (self.mx.conv1d if x.ndim == 3 else self.mx.conv2d)(x, self.p[f"{nombre}.weight"], **opciones) + self.p[f"{nombre}.bias"]
 
     def _silu(self, x):
         return x * self.mx.sigmoid(x)
@@ -127,17 +101,17 @@ class Cohere:
     def _red(self, nombre, x):
         return self._lineal(f"{nombre}.down_proj", self._silu(self._lineal(f"{nombre}.gate_proj", x)) * self._lineal(f"{nombre}.up_proj", x))
 
-    def _atencion(self, nombre, x, mascara, cabezas, letras, salida, cache=None, memoria=None):
+    def _atencion(self, nombre, x, mascara, cabezas, cache=None, memoria=None):
         """Con «memoria» mira el audio; sin ella, se mira a sí misma."""
         mx, (b, t, _) = self.mx, x.shape
-        q = self._norma(f"{nombre}.q_norm", self._lineal(f"{nombre}.{letras[0]}", x).reshape(b, t, cabezas, -1)).transpose(0, 2, 1, 3)
+        q = self._norma(f"{nombre}.q_norm", self._lineal(f"{nombre}.q_proj", x).reshape(b, t, cabezas, -1)).transpose(0, 2, 1, 3)
         ancho = q.shape[-1]
         if memoria is not None and cache:
             k, v = cache
         else:
             de = x if memoria is None else memoria
-            k = self._norma(f"{nombre}.k_norm", self._lineal(f"{nombre}.{letras[1]}", de).reshape(b, de.shape[1], -1, ancho)).transpose(0, 2, 1, 3)
-            v = self._lineal(f"{nombre}.{letras[2]}", de).reshape(b, de.shape[1], -1, ancho).transpose(0, 2, 1, 3)
+            k = self._norma(f"{nombre}.k_norm", self._lineal(f"{nombre}.k_proj", de).reshape(b, de.shape[1], -1, ancho)).transpose(0, 2, 1, 3)
+            v = self._lineal(f"{nombre}.v_proj", de).reshape(b, de.shape[1], -1, ancho).transpose(0, 2, 1, 3)
         if memoria is None:
             antes = cache[0].shape[2] if cache else 0
             q, k = (mx.fast.rope(y, ancho, traditional=False, base=10000.0, scale=1.0, offset=antes) for y in (q, k))
@@ -146,10 +120,10 @@ class Cohere:
         if cache is not None:
             cache[:] = k, v
         y = mx.fast.scaled_dot_product_attention(q, k, v, scale=ancho ** -0.5, mask=mascara)
-        return self._lineal(f"{nombre}.{salida}", y.transpose(0, 2, 1, 3).reshape(b, t, -1))
+        return self._lineal(f"{nombre}.o_proj", y.transpose(0, 2, 1, 3).reshape(b, t, -1))
 
     def _oir(self, mel, largos):
-        """El audio, ya entendido: un vector cada 80 ms, dónde hay audio de verdad, y dos estados intermedios para situar las palabras."""
+        """El audio, ya entendido: un vector cada 80 ms, cuáles valen, y dos estados intermedios para situar las palabras."""
         mx, p, estados = self.mx, self.p, {}
 
         def hay(x):
@@ -157,63 +131,51 @@ class Cohere:
 
         x = mel[..., None]
         x = x * hay(x)
-        for n in (0, 2, 3, 5, 6):
+        for n in (0, 2, 3, 5, 6):   # tres reducciones a la mitad; la 3 y la 6 solo mezclan canales
             encoge = n in (0, 2, 5)
-            x = self._conv(f"encoder.pre_encode.conv.{n}", x, stride=1 + encoge, padding=int(encoge), groups=x.shape[-1] if n in (2, 5) else 1)
+            x = self._conv(f"model.encoder.subsampler.layers.{n}", x, stride=1 + encoge, padding=int(encoge), groups=x.shape[-1] if n in (2, 5) else 1)
             if encoge:
                 largos = (largos - 1) // 2 + 1
             x = x * hay(x)
             if n in (0, 3, 6):
                 x = self._silu(x)
-        x = self._lineal("encoder.pre_encode.out", x.transpose(0, 1, 3, 2).reshape(x.shape[0], x.shape[1], -1))
+        x = self._lineal("model.encoder.subsampler.linear", x.transpose(0, 1, 3, 2).reshape(x.shape[0], x.shape[1], -1))
         valido, mascara = hay(x), mx.arange(x.shape[1])[None] < largos[:, None]
         for n in range(self.co["num_hidden_layers"]):
-            c = f"encoder.layers.{n}"
+            c = f"model.encoder.layers.{n}"
             x = x + 0.5 * self._red(f"{c}.feed_forward1", self._norma(f"{c}.norm_feed_forward1", x))
-            x = x + self._atencion(f"{c}.self_attn", self._norma(f"{c}.norm_self_att", x), mascara[:, None, None], self.co["num_attention_heads"],
-                                   ("linear_q", "linear_k", "linear_v"), "linear_out")
+            x = x + self._atencion(f"{c}.self_attn", self._norma(f"{c}.norm_self_att", x), mascara[:, None, None], self.co["num_attention_heads"])
             a, b = mx.split(self._lineal(f"{c}.conv.pointwise_conv1", self._norma(f"{c}.norm_conv", x)), 2, axis=-1)
             y = self._conv(f"{c}.conv.depthwise_conv", a * mx.sigmoid(b) * valido, padding=self.co["conv_kernel_size"] // 2, groups=a.shape[-1])
-            y = (y - p[f"{c}.conv.batch_norm.running_mean"]) * mx.rsqrt(p[f"{c}.conv.batch_norm.running_var"] + 1e-5)
-            x = x + self._lineal(f"{c}.conv.pointwise_conv2", self._silu(y * p[f"{c}.conv.batch_norm.weight"] + p[f"{c}.conv.batch_norm.bias"]))
+            y = (y - p[f"{c}.conv.norm.running_mean"]) * mx.rsqrt(p[f"{c}.conv.norm.running_var"] + 1e-5)
+            x = x + self._lineal(f"{c}.conv.pointwise_conv2", self._silu(y * p[f"{c}.conv.norm.weight"] + p[f"{c}.conv.norm.bias"]))
             x = x + 0.5 * self._red(f"{c}.feed_forward2", self._norma(f"{c}.norm_feed_forward2", x))
             if n in (self.capa_letras, self.capa_bordes):
                 estados[n] = x.astype(mx.float32)
-        return self._norma("encoder.final_norm", x), mascara, estados
+        return self._norma("model.encoder.out_norm", x), mascara, estados
 
     def _decir(self, fichas, memoria, mascara, caches):
-        """Lo que piensa que viene después de esas fichas."""
-        x = self.p["transf_decoder._decoder.embedding.token_embedding.weight"][fichas]
+        """Los puntos de cada ficha posible para seguir después de esas."""
+        tabla = "model.decoder.embed_tokens"
+        x = self.mx.dequantize(*(self.p[f"{tabla}.{q}"][fichas] for q in ("weight", "scales", "biases")), group_size=64, bits=8)
         for n, (propia, ajena) in enumerate(caches):
-            c = f"transf_decoder._decoder.layers.{n}"
-            nombres = ("q_proj", "k_proj", "v_proj")
-            x = x + self._atencion(f"{c}.self_attention", self._norma(f"{c}.self_norm", x), "causal" if fichas.shape[1] > 1 else None,
-                                   self.de["num_attention_heads"], nombres, "o_proj", propia)
-            x = x + self._atencion(f"{c}.cross_attention", self._norma(f"{c}.cross_norm", x), mascara[:, None, None], self.de["num_attention_heads"],
-                                   nombres, "o_proj", ajena, memoria)
-            x = x + self._red(f"{c}.ffn", self._norma(f"{c}.ffn_norm", x))
-        return self._elegir(self._norma("transf_decoder._decoder.final_norm", x[:, -1]))
-
-    def _elegir(self, x):
-        """Los puntos de cada ficha posible: la tabla de entrada, leída al revés."""
-        return x @ self.p["transf_decoder._decoder.embedding.token_embedding.weight"].T
+            c, cabezas = f"model.decoder.layers.{n}", self.de["num_attention_heads"]
+            x = x + self._atencion(f"{c}.self_attn", self._norma(f"{c}.input_layernorm", x), "causal" if fichas.shape[1] > 1 else None, cabezas, propia)
+            x = x + self._atencion(f"{c}.encoder_attn", self._norma(f"{c}.post_attention_layernorm", x), mascara[:, None, None], cabezas, ajena, memoria)
+            x = x + self._red(f"{c}.mlp", self._norma(f"{c}.final_layernorm", x))
+        return self._por(tabla, self._norma("model.decoder.norm", x[:, -1]))
 
     def _bordes(self, estado, mel):
         """Cuánto se parece cada centésima de segundo al principio y al final de una palabra."""
-        mx, c = self.mx, "aux_ctc.boundary_head"
-        x = self._lineal32(f"{c}.enc_proj", estado)[:, :, None] + self.p[f"{c}.sub"].astype(mx.float32)
-        x = x.reshape(x.shape[0], -1, x.shape[-1])[:, : mel.shape[1]]
-        x = x + self._conv(f"{c}.mel_proj", mel[:, : x.shape[1]], padding=2)
+        mx, c, p = self.mx, "word_boundary_head", self.p
+        x = self._lineal(f"{c}.encoder_projection", estado)[:, :, None] + p[f"{c}.subframe_embeddings"]
+        x = x.reshape(1, -1, x.shape[-1])[:, : mel.shape[1]] + self._conv(f"{c}.mel_projection", mel, padding=2)
         for n, salto in enumerate(self.saltos):
+            b = f"{c}.blocks.{n}"
             y = (x - x.mean((1, 2), keepdims=True)) * mx.rsqrt(x.var((1, 2), keepdims=True) + 1e-5)
-            y = y * self.p[f"{c}.blocks.{n}.norm.weight"].astype(mx.float32) + self.p[f"{c}.blocks.{n}.norm.bias"].astype(mx.float32)
-            y = self._conv(f"{c}.blocks.{n}.conv", y, padding=2 * salto, dilation=salto)
-            y = y * (1 + mx.erf(y / math.sqrt(2))) / 2
-            x = x + self._conv(f"{c}.blocks.{n}.pw", y)
-        return self._conv(f"{c}.out", x)
-
-    def _lineal32(self, nombre, x):
-        return x @ self.p[f"{nombre}.weight"].astype(self.mx.float32).T + self.p[f"{nombre}.bias"].astype(self.mx.float32)
+            y = self._conv(f"{b}.conv", y * p[f"{b}.norm.weight"] + p[f"{b}.norm.bias"], padding=2 * salto, dilation=salto)
+            x = x + self._lineal(f"{b}.pointwise_conv", y * (1 + mx.erf(y / math.sqrt(2))) / 2)
+        return self._lineal(f"{c}.classifier", x)
 
     # --- escuchar
 
@@ -231,7 +193,7 @@ class Cohere:
         largos = [len(r) for r in rasgos]
         mel = mx.array(np.stack([np.pad(r, ((0, max(largos) - len(r)), (0, 0))) for r in rasgos]))
         oido, mascara, estados = self._oir(mel.astype(self.tipo), mx.array(largos))
-        memoria = self._lineal("transf_decoder._decoder.encoder_bridge", oido)
+        memoria = self._por("model.decoder.proj", oido)
         caches = [([], []) for _ in range(self.de["num_hidden_layers"])]
         pedido = "<|startofcontext|><|startoftranscript|><|pnc|><|verbatim|>" + f"<|{idioma}|>"
         sigue = mx.array([[self.principio, *self.fichas.encode(pedido, add_special_tokens=False).ids]] * len(ondas))
@@ -280,9 +242,9 @@ class Cohere:
         todas, tiempos = [l for ls in suyas for l in ls], [None] * len(palabras)
         if todas:
             distintas = sorted({self.nada, *todas})
-            c, estado = f"aux_ctc.heads.{self.capa_letras}.net.1", estados[self.capa_letras][0]
+            c, estado = f"word_timestamp_head.{self.capa_letras}", estados[self.capa_letras][0]
             cuales = mx.array(distintas)
-            puntos = estado @ self.p[f"{c}.weight"][cuales, 0].astype(mx.float32).T + self.p[f"{c}.bias"][cuales].astype(mx.float32)
+            puntos = estado @ self.p[f"{c}.weight"][cuales, 0].T + self.p[f"{c}.bias"][cuales]
             anclas = _repartir(np.array(puntos), [distintas.index(l) for l in todas], distintas.index(self.nada))
             if anclas:
                 paso, i, tramos = 8 * estado.shape[0] // (anclas[-1][2]), 0, []

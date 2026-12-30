@@ -149,14 +149,17 @@ def cohere(carpeta, desfase=0.0):
     return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
 
 
-def cohere_propio(carpeta, desfase=0.0):
-    """El del programa (cohere.py), entero o en 8 bits."""
+def cohere_propio(modelo, desfase=0.0):
+    """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
+    import subprocess
     import cohere as c
-    if not (carpeta / "model.safetensors").exists():
-        import shutil
-        entero = MODELOS / carpeta.name.removesuffix("-8")
-        shutil.copytree(entero, carpeta, ignore=shutil.ignore_patterns("*.safetensors"), dirs_exist_ok=True)
-        c.aligerar(entero / "model.safetensors", carpeta / "model.safetensors")
+    carpeta = MODELOS / modelo
+    for f in ("config.json", "tokenizer.json", "alignment_tokenizer/tokenizer.json", "model.safetensors"):
+        if not (carpeta / f).exists():
+            (carpeta / f).parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["curl", "-sSfL", "--retry", "5", "-C", "-", "-o", str(carpeta / f"{f}.parte"),
+                            f"https://huggingface.co/mlx-community/{modelo}/resolve/main/{f}"], check=True)
+            (carpeta / f"{f}.parte").replace(carpeta / f)
     m = _abiertos.get(carpeta) or c.Cohere(carpeta)
     _abiertos[carpeta] = m
 
@@ -174,9 +177,8 @@ OYENTES = {
     "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
     "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
     "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
-    "k1": lambda: cohere_propio(MODELOS / "cohere-2.0"), "q1": lambda: cohere_propio(MODELOS / "cohere-2.0-8"),
-    "q2": lambda: cohere_propio(MODELOS / "cohere-2.0-8", 18.0),
-    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio(MODELOS / "cohere-nano-8"),
+    "q1": lambda: cohere_propio("cohere-transcribe-2.0-8bit"), "q2": lambda: cohere_propio("cohere-transcribe-2.0-8bit", 18.0),
+    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"),
 }
 
 
