@@ -300,6 +300,22 @@ def qwen(repo, desfase=0.0, ventana=35, nombres=None):
     return oir
 
 
+def qwen_propio(repo, desfase=0.0, ventana=35):
+    """Los mismos, con el lector del programa (qwen.py), que no necesita mlx-audio."""
+    import qwen as lector
+    carpeta = MODELOS / repo
+    for f in ("config.json", "merges.txt", "vocab.json", "tokenizer_config.json", "model.safetensors"):
+        bajar(f"https://huggingface.co/mlx-community/{repo}/resolve/main/{f}", carpeta / f)
+    m = _abiertos.get((carpeta, "propio")) or lector.Qwen(carpeta)
+    _abiertos[carpeta, "propio"] = m
+
+    def oir(datos, idioma, voces):
+        salida = [(a, b, p, s) for a, b, ps in m.escuchar(datos, idioma, desfase, os.environ.get("NOTAS", ""), ventana) for p, s in ps]
+        print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        return salida
+    return oir
+
+
 _abiertos = {}
 ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
 COHERE = "cohere-transcribe-2.0-8bit"
@@ -318,6 +334,7 @@ OYENTES = {
     "a1": lambda: cohere_propio(COHERE, solo=True, corte=(5, 1)),
     "x1": lambda: qwen("Mega-ASR-8bit"), "x2": lambda: qwen("Mega-ASR-8bit", 18.0), "x3": lambda: qwen("Mega-ASR-8bit", 0.0, 120),
     "y1": lambda: qwen("Qwen3-ASR-1.7B-8bit"), "y2": lambda: qwen("Qwen3-ASR-1.7B-8bit", 18.0), "y3": lambda: qwen("Qwen3-ASR-1.7B-8bit", 0.0, 120), "z1": lambda: qwen("Qwen3-ASR-0.6B-8bit"),
+    "r1": lambda: qwen_propio("Mega-ASR-8bit"), "r2": lambda: qwen_propio("Mega-ASR-8bit", 18.0), "s1": lambda: qwen_propio("Qwen3-ASR-1.7B-8bit"), "s2": lambda: qwen_propio("Qwen3-ASR-1.7B-8bit", 18.0),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
 }
 
@@ -447,13 +464,13 @@ def con_momentos(palabras, guia):
 
 def oidas(nombres, grupo):
     """Trozo a trozo, lo que oyó cada uno, y los momentos en que hay voz."""
-    guia = next((g for g in ("e1", "t1") if (SALIDAS / g / f"{grupo}.json").exists()), None) if any(n[0] in "xyz" for n in nombres) and len(nombres) > 1 else None
+    guia = next((g for g in ("e1", "t1") if (SALIDAS / g / f"{grupo}.json").exists()), None) if any(n[0] in "xyzrs" for n in nombres) and len(nombres) > 1 else None
     guias = leidas(guia, grupo) if guia else [None] * 999
     for guia, *partes in zip(guias, *(leidas(n, grupo) for n in nombres)):
         escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
         if guia:
             ella = [q for p in guia["palabras"] for q in motor._por_letras(motor.Palabra(*p))]
-            escuchas = [con_momentos(e, ella) if n[0] in "xyz" else e for n, e in zip(nombres, escuchas)]
+            escuchas = [con_momentos(e, ella) if n[0] in "xyzrs" else e for n, e in zip(nombres, escuchas)]
         yield escuchas, partes[0]["voces"]
 
 
