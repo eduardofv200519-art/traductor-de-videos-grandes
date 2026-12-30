@@ -28,6 +28,7 @@ import wave
 import zipfile
 from collections import Counter, namedtuple
 from dataclasses import asdict, dataclass, fields
+from difflib import SequenceMatcher
 from pathlib import Path
 
 CARPETA_APP = Path(__file__).resolve().parent
@@ -84,6 +85,12 @@ EJEMPLOS = {
     "hi": "सुप्रभात, सर। क्या आप अच्छे से सोए? हाँ, धन्यवाद। लेकिन आपका भाई कहाँ है? मुझे नहीं पता। वह चला गया।",
     "tr": "Günaydın efendim. İyi uyudunuz mu? Evet, teşekkür ederim. Peki kardeşiniz nerede? Bilmiyorum. Gitti.",
 }
+# Con el segundo modelo, Cohere, cuatro escuchas suyas y una de Whisper, la que no depende del detector de voz, que con eco
+# se pierde la mitad. Las de Cohere cortan el audio en sitios distintos (segundos de desfase), y dos lo oyen un poco más
+# despacio o más deprisa.
+CON_COHERE = ((0, 1.0), (18, 1.0), (9, 0.9), (27, 1.1), 1)
+# Lo que vale el voto de una escucha que no oyó nada, frente al de una palabra oída con total seguridad.
+NADA = 0.5
 # Dólares por millón de tokens: entrada, salida, guardar en caché, leer de caché.
 PRECIOS = {"claude-opus-5-6": (4, 20, 5, 0.2), "claude-sonnet-5-6": (2, 10, 2.5, 0.1)}
 
@@ -100,7 +107,11 @@ MINUTOS_POR_TROZO = 10
 # Letras por subtítulo en el idioma original: lo cómodo y el máximo.
 LARGO_COMODO, LARGO_MAXIMO = 70, 85
 # Sube cuando cambia la manera de escuchar, para avisar de que un texto viejo se puede mejorar.
-VERSION_ESCUCHA = 2
+VERSION_ESCUCHA = 3
+
+# Los modelos de escucha, y la versión exacta que se probó.
+THEWHISPER = ("TheStageAI/thewhisper-large-v3-turbo", "6990767a4b1c15bd7d3a77ba6953236bc8acdb1d")
+COHERE = ("mlx-community/cohere-transcribe-2.0-8bit", "062c60e1cbad7fdb2591235b569fb8ba6b709f8b")
 
 
 class ErrorUsuario(Exception):
@@ -433,6 +444,10 @@ def _preparar_gpu_windows() -> None:
             os.environ["PATH"] = f"{carpeta}{os.pathsep}{os.environ['PATH']}"
 
 
+def _chip_apple() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
 def _nucleos() -> int:
     """En los Mac con chip Apple, usar también los núcleos de ahorro frena a los rápidos."""
     todos = os.cpu_count() or 4
@@ -446,15 +461,12 @@ def _nucleos() -> int:
     return todos
 
 
-def _descargar_modelo(modelo: str, avisar, progreso, cancelar) -> str:
-    """Devuelve la carpeta del modelo. Si no está, lo baja mostrando el avance."""
-    import faster_whisper.utils as fw
+def _descargar_modelo(repo: str, version: str | None, archivos: list[str], avisar, progreso, cancelar) -> Path:
+    """Devuelve la carpeta de un modelo. Si no está, lo baja mostrando el avance."""
     import huggingface_hub
-    repo = fw._MODELS.get(modelo, modelo)
-    archivos = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
     try:   # ya descargado: no hace falta internet
-        carpeta = huggingface_hub.snapshot_download(repo, allow_patterns=archivos, local_files_only=True)
-        if all((Path(carpeta) / n).exists() for n in ("model.bin", "config.json", "tokenizer.json")):
+        carpeta = Path(huggingface_hub.snapshot_download(repo, revision=version, allow_patterns=archivos, local_files_only=True))
+        if all((carpeta / n).exists() for n in archivos if "*" not in n):
             return carpeta
     except (OSError, ValueError):
         pass
@@ -463,18 +475,20 @@ def _descargar_modelo(modelo: str, avisar, progreso, cancelar) -> str:
 
     def bajar():
         try:
-            resultado["carpeta"] = huggingface_hub.snapshot_download(repo, allow_patterns=archivos)
+            resultado["carpeta"] = Path(huggingface_hub.snapshot_download(repo, revision=version, allow_patterns=archivos))
         except Exception as e:
             resultado["error"] = e
         listo.set()
 
     try:
-        total = sum(a.size or 0 for a in huggingface_hub.HfApi().model_info(repo, files_metadata=True).siblings
-                    if a.rfilename == "model.bin")
+        total = sum(a.size or 0 for a in huggingface_hub.HfApi().model_info(repo, revision=version, files_metadata=True).siblings
+                    if a.rfilename in archivos)
     except Exception:
         total = 0
     guardados = Path(huggingface_hub.constants.HF_HUB_CACHE)
+    guardados.mkdir(parents=True, exist_ok=True)
     antes = _peso(guardados)
+    _exigir_espacio(guardados, max(0, total * 1.05 - _peso(_en_cache(repo))))
     threading.Thread(target=bajar, daemon=True).start()   # si se cierra el programa, la próxima vez sigue donde quedó
     while not listo.wait(0.5):
         if cancelar.is_set():
@@ -485,6 +499,32 @@ def _descargar_modelo(modelo: str, avisar, progreso, cancelar) -> str:
         raise ErrorUsuario("No pude descargar el modelo de escucha. Revisa tu conexión a internet y vuelve a "
                            f"intentarlo: sigue donde quedó.\n({resultado['error']})") from resultado["error"]
     return resultado["carpeta"]
+
+
+def _en_cache(repo: str) -> Path:
+    import huggingface_hub
+    return Path(huggingface_hub.constants.HF_HUB_CACHE) / f"models--{repo.replace('/', '--')}"
+
+
+def _modelo_whisper(modelo: str, avisar, progreso, cancelar) -> str:
+    """La carpeta del modelo, listo para usar. El recomendado se publica en otro formato: se convierte una sola vez."""
+    import faster_whisper.utils as fw
+    import huggingface_hub
+    if modelo != "large-v3-turbo":
+        return str(_descargar_modelo(fw._MODELS.get(modelo, modelo), None, ["config.json", "model.bin", "tokenizer.json", "preprocessor_config.*", "vocabulary.*"],
+                                     avisar, progreso, cancelar))
+    listo = Path(huggingface_hub.constants.HF_HOME) / "thewhisper-large-v3-turbo"
+    if not listo.exists():
+        from convertir import convertir
+        original = _descargar_modelo(*THEWHISPER, ["config.json", "generation_config.json", "model.safetensors", "tokenizer.json", "preprocessor_config.json"],
+                                     avisar, progreso, cancelar)
+        avisar("Preparando el modelo de escucha (solo la primera vez)...")
+        _exigir_espacio(listo.parent, 9e8)
+        convertir(original, listo, progreso=progreso)
+        if listo.is_relative_to(CARPETA_APP):   # ya no hacen falta: ni el original ni el modelo que usaban las versiones anteriores
+            for viejo in (THEWHISPER[0], fw._MODELS[modelo]):
+                shutil.rmtree(_en_cache(viejo), ignore_errors=True)
+    return str(listo)
 
 
 def _peso(carpeta: Path) -> int:
@@ -500,17 +540,18 @@ def _peso(carpeta: Path) -> int:
 
 
 class Oido:
-    """Reconocimiento de voz: gráfica Apple o NVIDIA si la hay y funciona; si no, el procesador."""
+    """Reconocimiento de voz: gráfica Apple o NVIDIA si la hay y funciona; si no, el procesador.
+    En los Mac con chip Apple escuchan dos modelos distintos, que se equivocan en sitios distintos."""
 
     def __init__(self, modelo: str, pistas: str, avisar, solo_procesador: bool = False):
         import ctranslate2
         import numpy as np
         from faster_whisper import WhisperModel
-        self.pistas, self.en_grafica = pistas, False
+        self.pistas, self.en_grafica, self.cohere = pistas, False, None
         avisar("Preparando el modelo de escucha...")
         _preparar_gpu_windows()
         grafica = None
-        if sys.platform == "darwin" and platform.machine() == "arm64":
+        if _chip_apple():
             grafica = ("mps", "int8", "del chip Apple")
         elif ctranslate2.get_cuda_device_count() > 0:
             grafica = ("cuda", "int8_float16", "NVIDIA")
@@ -530,6 +571,25 @@ class Oido:
             raise ErrorUsuario("No pude abrir el modelo de escucha. Si se repite, borra la carpeta "
                                f"«runtime/modelos» del programa para que lo descargue de nuevo.\n({e})") from e
 
+    def sumar_cohere(self, idioma: str | None, avisar, progreso, cancelar) -> None:
+        """El modelo que mejor oye con ruido, eco o voces lejanas, si sabe ese idioma y esta computadora puede con él."""
+        import numpy as np
+        import cohere
+        if not (self.en_grafica and _chip_apple() and idioma in cohere.IDIOMAS):
+            return
+        try:
+            import mlx.core   # noqa: F401 (no existe para macOS anteriores al 14)
+        except ImportError:
+            return
+        carpeta = _descargar_modelo(*COHERE, ["config.json", "tokenizer.json", "alignment_tokenizer/tokenizer.json", "model.safetensors"],
+                                    avisar, progreso, cancelar)
+        try:
+            oyente = cohere.Cohere(carpeta)
+            list(oyente.escuchar(np.zeros(16000, np.float32), idioma))   # si algo no va, que se note ahora
+            self.cohere = oyente
+        except Exception as e:
+            avisar(f"OJO: no pude usar el modelo que mejor oye los audios difíciles; sigo solo con el otro. ({e})")
+
     def idioma_de(self, audio: wave.Wave_read, cancelar) -> list[tuple[str, float]]:
         """Escucha momentos repartidos por todo el video, porque el principio puede estar en otro idioma.
         Devuelve los idiomas con el peso de cada uno, del más hablado al menos."""
@@ -537,28 +597,44 @@ class Oido:
         from faster_whisper.vad import VadOptions
         sr, total, votos = audio.getframerate(), audio.getnframes(), Counter()
         momentos = max(1, min(12, total // (60 * sr)))
-        for i in range(momentos):
-            if cancelar.is_set():
-                raise Cancelado
-            audio.setpos(int(total * (i + 0.5) / momentos) if momentos > 1 else 0)
-            datos = np.frombuffer(audio.readframes(60 * sr), np.int16).astype(np.float32) / 32768
-            try:
-                idioma, seguridad, _ = self.modelo.detect_language(datos, vad_filter=True, vad_parameters=VadOptions(**VAD_FINO))
-            except (ValueError, IndexError, RuntimeError):   # nadie habla en ese momento
-                continue
-            votos[idioma] += seguridad
+        for solo_voces in (True, False):   # con mucho eco o ruido, el detector de voz puede no reconocer a nadie
+            for i in range(momentos):
+                if cancelar.is_set():
+                    raise Cancelado
+                audio.setpos(int(total * (i + 0.5) / momentos) if momentos > 1 else 0)
+                datos = np.frombuffer(audio.readframes(60 * sr), np.int16).astype(np.float32) / 32768
+                try:
+                    idioma, seguridad, _ = self.modelo.detect_language(datos, vad_filter=solo_voces, vad_parameters=VadOptions(**VAD_FINO))
+                except (ValueError, IndexError, RuntimeError):   # nadie habla en ese momento
+                    continue
+                votos[idioma] += seguridad
+            if votos:
+                break
         suma = sum(votos.values())
         return [(idioma, v / suma) for idioma, v in votos.most_common()] if suma else []
 
-    def escuchar(self, datos, idioma, manera: int = 0):
-        """Devuelve los segmentos poco a poco."""
+    def maneras(self) -> tuple:
+        """Las escuchas que se van a hacer. Cada una suma su tiempo: varias solo compensan si la gráfica las hace en minutos."""
+        if self.cohere:
+            return CON_COHERE
+        return tuple(range(len(ESCUCHAS))) if self.en_grafica else (0,)
+
+    def escuchar(self, datos, idioma: str | None, manera, voces: list[tuple[float, float]]):
+        """Va entregando (segundo por el que va, palabras que oyó desde la última entrega)."""
+        if isinstance(manera, tuple):   # Cohere
+            for hasta, palabras in self.cohere.escuchar(datos, idioma, *manera):
+                yield hasta, [q for p in palabras for q in _por_letras(Palabra(*p))]
+            return
         import ctranslate2
         ctranslate2.set_random_seed(len(datos) + manera)   # el mismo video da siempre el mismo texto
         ejemplo = EJEMPLOS.get(idioma) if ESCUCHAS[manera]["condition_on_previous_text"] else None
         # Los nombres van en las otras dos: junto con el ejemplo se estorban, y dos de tres ya son mayoría.
         nombres = self.pistas if self.pistas and not ejemplo else None
-        return self.modelo.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, initial_prompt=ejemplo,
-                                      hotwords=nombres, **ESCUCHAS[manera])[0]
+        repetibles = f"{self.pistas} {EJEMPLOS.get(idioma, '')}"   # lo que el modelo leyó, y puede repetir en un silencio
+        for s in self.modelo.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, initial_prompt=ejemplo,
+                                        hotwords=nombres, **ESCUCHAS[manera])[0]:
+            real = s.words and not _es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces, "vad_filter" in ESCUCHAS[manera], repetibles)
+            yield s.end, [q for p in s.words for q in _por_letras(Palabra(float(p.start), float(p.end), p.word, float(p.probability)))] if real else []
 
 
 # Créditos que los modelos de voz «oyen» en la música porque abundaban en su entrenamiento.
@@ -575,6 +651,16 @@ _MULETILLAS = re.compile(r"""(?x)
     | gracias(\ por\ ver.*)? | suscr[ií]bete.* | grazie(\ (mille|per\ la\ visione|a\ tutti).*)?
     | спасибо(\ за\ (просмотр|внимание).*)? | продолжение\ следует.*
     | (ご視聴|ご清聴)?(ありがとうございました|ありがとうございます) | チャンネル登録.* | (시청해\ ?주셔서\ )?감사합니다 | 谢谢(大家|观看)?.{0,4} | 請.*訂閱.*""")
+
+
+_LETRA = "[\u3040-\u30ff\u3400-\u9fff]"
+
+
+def _por_letras(p: "Palabra") -> list["Palabra"]:
+    """El chino y el japonés no separan palabras, y cada modelo los reparte a su manera: letra a letra se pueden comparar."""
+    partes = re.findall(rf"[^\w\s]*{_LETRA}[^\w\s]*|(?:(?!{_LETRA}).)+", p.word) if re.search(_LETRA, p.word) else [p.word]
+    paso = (p.end - p.start) / len(partes)
+    return [p] if len(partes) == 1 else [p._replace(start=p.start + n * paso, end=p.start + (n + 1) * paso, word=t) for n, t in enumerate(partes)]
 
 
 def _limpia(texto: str) -> str:
@@ -662,22 +748,29 @@ def _escriben_bien(red: list[list]) -> list[list[bool]]:
     return bien
 
 
-def _ganadora(casilla: list, bien: list[bool]) -> "Palabra":
-    """La palabra que oyó la mayoría; en empate, la más segura."""
+def _ganadora(casilla: list, bien: list[bool], nombres: frozenset = frozenset()) -> tuple["Palabra", float]:
+    """La palabra con más votos, y cuántos: cada escucha cuenta más cuanto más segura está. Si una reconoció ahí un nombre
+    de los que escribió el usuario, y las demás oyeron algo parecido, es ese nombre: «Zhivago», y no «Javago»."""
     grupos: dict[str, list] = {}
     for k, p in enumerate(casilla):
         if p:
             grupos.setdefault(_limpia(p.word), []).append((p, bien[k]))
-    g = max(grupos.values(), key=lambda g: (len(g), sum(p.probability for p, _ in g) / len(g)))
+    votos = {c: sum(0.1 + 0.9 * p.probability for p, _ in g) for c, g in grupos.items()}
+    clave = max(votos, key=votos.get)
+    cuantos = votos[clave]
+    if clave not in nombres:
+        clave = next((c for c in grupos if c in nombres and SequenceMatcher(None, c, clave).ratio() >= 0.6), clave)
+    g = grupos[clave]
     formas = Counter(p.word.strip() for p, escribe in g if escribe) or Counter(p.word.strip() for p, _ in g)
     forma = max(formas, key=lambda f: (formas[f], not (f.isupper() and len(f) > 1), not f[-1:].isalnum()))
     inicios, finales = sorted(p.start for p, _ in g), sorted(p.end for p, _ in g)
     return next(p for p, _ in g if p.word.strip() == forma)._replace(
-        start=inicios[len(inicios) // 2], end=finales[len(finales) // 2])
+        start=inicios[len(inicios) // 2], end=finales[len(finales) // 2]), cuantos
 
 
-def _votar(red: list[list], voces: list[tuple[float, float]] = ()) -> list[tuple[int, "Palabra"]]:
-    """Se queda con lo que oyó la mayoría. Devuelve (casilla, palabra)."""
+def _votar(red: list[list], voces: list[tuple[float, float]] = (), nombres: frozenset = frozenset(), fiables: int = 0) -> list[tuple[int, "Palabra"]]:
+    """Se queda con lo que oyó la mayoría. Devuelve (casilla, palabra). Las primeras escuchas, tantas como «fiables», son
+    de Cohere: casi nunca inventa, así que lo que oye solo tiene que ganar a los votos de las que ahí no oyeron nada."""
     elegidas: dict[int, Palabra] = {}
     quienes = [tuple(k for k, p in enumerate(c) if p) for c in red]
     bien = _escriben_bien(red)
@@ -686,8 +779,11 @@ def _votar(red: list[list], voces: list[tuple[float, float]] = ()) -> list[tuple
         fin = n + 1
         while fin < len(red) and quienes[fin] == quienes[n]:
             fin += 1
-        if len(quienes[n]) == len(red[n]) or (fin - n == 1 and 2 * len(quienes[n]) > len(red[n])):
-            elegidas.update((k, _ganadora(red[k], bien[k])) for k in range(n, fin))
+        if quienes[n][0] < fiables or len(quienes[n]) == len(red[n]) or (fin - n == 1 and 2 * len(quienes[n]) > len(red[n])):
+            for k in range(n, fin):
+                palabra, votos = _ganadora(red[k], bien[k], nombres)
+                if quienes[n][0] >= fiables or votos > NADA * red[k].count(None):
+                    elegidas[k] = palabra
         else:
             dudosos.append((n, fin))
         n = fin
@@ -695,7 +791,7 @@ def _votar(red: list[list], voces: list[tuple[float, float]] = ()) -> list[tuple
     # repitiendo frases a toda velocidad). Es real si las que lo oyeron coinciden, a un ritmo posible, y no es un eco.
     for n, fin in sorted(dudosos, key=lambda t: -len(quienes[t[0]])):   # primero lo que tiene más votos
         oyeron, tramo = quienes[n], red[n:fin]
-        frase = [_ganadora(c, b) for c, b in zip(tramo, bien[n:fin])]
+        frase = [_ganadora(c, b, nombres)[0] for c, b in zip(tramo, bien[n:fin])]
         inicio, final = min(p.start for p in frase), max(p.end for p in frase)
         seguridad = sum(p.probability for p in frase) / len(frase)
         acuerdo = sum(len({_limpia(c[k].word) for k in oyeron}) == 1 for c in tramo) / len(tramo) if len(oyeron) > 1 else 0
@@ -734,14 +830,13 @@ def _otras_versiones(red: list[list], casillas: list[int], lineas: list[tuple]) 
         desde = casillas[i] if i else 0
         i += cantidad
         hasta = casillas[i] if i < len(casillas) else len(red)
-        vistas, versiones = {_limpia(texto).replace(" ", "")}, []   # «goodbye» y «good bye» son lo mismo
+        versiones: dict[str, list[str]] = {}   # «goodbye» y «good bye» son lo mismo
         for k in range(len(red[0]) if red else 0):
             t = "".join(c[k].word for c in red[desde:hasta] if c[k]).strip()
             clave = _limpia(t).replace(" ", "")
-            if clave and clave not in vistas and len(t) < 60 + 3 * len(texto):   # si es larguísima, se puso a repetir
-                vistas.add(clave)
-                versiones.append(t)
-        salida.append(" // ".join(versiones[:2]))
+            if clave and clave != _limpia(texto).replace(" ", "") and len(t) < 60 + 3 * len(texto):   # si es larguísima, se puso a repetir
+                versiones.setdefault(clave, []).append(t)
+        salida.append(" // ".join(v[0] for v in sorted(versiones.values(), key=len, reverse=True)[:2]))
     return salida
 
 
@@ -880,7 +975,8 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
 
     # Los nombres propios ayudan a oírlos bien; más de unas pocas palabras confunden al modelo.
     pistas = ", ".join(x.strip() for x in re.split(r"[,;\n]", re.sub(r"\([^)]*\)", " ", proy.notas)) if x.strip())[:300]
-    ruta_modelo = _descargar_modelo(modelo, avisar, progreso, cancelar)
+    nombres = frozenset(_limpia(x) for x in re.findall(r"\w+", pistas) if x[0].isupper() and len(x) > 2)
+    ruta_modelo = _modelo_whisper(modelo, avisar, progreso, cancelar)
     # La marca solo queda puesta si el programa se cerró de golpe. A la segunda vez seguida se deja la gráfica.
     if estado.get("usando_grafica"):
         estado["caidas"] = estado.get("caidas", 0) + 1
@@ -888,7 +984,6 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
     proy.guardar()
     try:
         oido = Oido(ruta_modelo, pistas, avisar, solo_procesador=estado.get("caidas", 0) >= 2)
-        avisar("Escuchando los diálogos. Es la parte más larga; puedes seguir usando la computadora.")
         with wave.open(str(audio)) as w:
             total = w.getnframes()
             pos = estado.get("escuchado", 0)
@@ -900,37 +995,42 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                     avisar(f"Idioma detectado: {nombre(idiomas[0][0])}. Si no es correcto, pausa y cámbialo en «Más opciones».")
                     if len(idiomas) > 1 and idiomas[1][1] > 0.25:
                         avisar(f"OJO: parece que también se habla {nombre(idiomas[1][0])}. Esas partes pueden salir mal.")
+            idioma = estado.get("idioma")
+            if modelo != "small":
+                oido.sumar_cohere(idioma, avisar, progreso, cancelar)
+            avisar("Escuchando los diálogos. Es la parte más larga; puedes seguir usando la computadora.")
             progreso(pos / max(total, 1))
             while pos < total:
                 w.setpos(pos)
                 datos = np.frombuffer(w.readframes(MINUTOS_POR_TROZO * 60 * sr), np.int16).astype(np.float32) / 32768
                 if pos + len(datos) < total:
                     datos = datos[:_fin_de_trozo(datos, sr)]
-                escuchas = []
+                escuchas, maneras = [], oido.maneras()
                 try:
                     voces = [(v["start"] / sr, v["end"] / sr) for v in get_speech_timestamps(datos, VadOptions(**VAD_FINO))]
-                    # Cada escucha suma su tiempo: las tres solo compensan cuando la gráfica las hace en minutos.
-                    vueltas = len(ESCUCHAS) if oido.en_grafica else 1
-                    repetibles = f"{pistas} {EJEMPLOS.get(estado.get('idioma'), '')}"   # lo que el modelo leyó, y puede repetir en un silencio
-                    for vuelta in range(vueltas):
+                    pesos = [1 if isinstance(m, tuple) else 3 for m in maneras]   # lo que tarda cada una, para la barra
+                    for n, manera in enumerate(maneras):
                         escuchas.append([])
-                        for s in oido.escuchar(datos, estado.get("idioma"), vuelta):
+                        for hasta, oidas in oido.escuchar(datos, idioma, manera, voces):
                             if cancelar.is_set():
                                 raise Cancelado
-                            progreso((pos + (vuelta * len(datos) + s.end * sr) / vueltas) / total)
-                            if s.words and not _es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces,
-                                                           "vad_filter" in ESCUCHAS[vuelta], repetibles):
-                                escuchas[-1] += [Palabra(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words]
-                                proy.mostrar(pos / sr + s.words[0].start, s.text.strip())
-                except RuntimeError as e:
-                    if not oido.en_grafica:
+                            progreso((pos + (sum(pesos[:n]) * len(datos) + pesos[n] * hasta * sr) / sum(pesos)) / total)
+                            if oidas:
+                                escuchas[-1] += oidas
+                                proy.mostrar(pos / sr + oidas[0].start, _cortar_en_lineas(oidas)[0][2])
+                except (RuntimeError, ValueError) as e:
+                    if oido.cohere:
+                        oido.cohere = None
+                        avisar(f"OJO: el modelo que mejor oye los audios difíciles falló; sigo solo con el otro. ({e})")
+                    elif oido.en_grafica:
+                        avisar(f"La gráfica falló; sigo con el procesador, más lento ({e}).")
+                        oido = Oido(ruta_modelo, pistas, avisar, solo_procesador=True)
+                    else:
                         raise
-                    avisar(f"La gráfica falló; sigo con el procesador, más lento ({e}).")
-                    oido = Oido(ruta_modelo, pistas, avisar, solo_procesador=True)
                     continue
                 if len(escuchas) > 1:
                     red = _alinear(escuchas)
-                    votadas = _votar(red, voces)
+                    votadas = _votar(red, voces, nombres, sum(isinstance(m, tuple) for m in maneras))
                     palabras = [p for _, p in votadas]
                     nuevas = _cortar_en_lineas(palabras)
                     otras = _otras_versiones(red, [n for n, _ in votadas], nuevas)

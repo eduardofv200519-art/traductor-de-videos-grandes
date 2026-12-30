@@ -30,8 +30,10 @@ def medir(tarea):
     for partes in zip(*(banco.leidas(n, grupo) for n in combo)):
         escuchas = [[motor.Palabra(*p) for p in parte["palabras"]] for parte in partes]
         red = motor._alinear(escuchas) if len(escuchas) > 1 else [[p] for p in escuchas[0]]
-        salidas.setdefault("programa", []).append("".join(p.word for _, p in motor._votar(red, partes[0]["voces"])) if len(escuchas) > 1
-                                                  else "".join(p.word for p in escuchas[0]))
+        for nada in (.3, .5, .7, .9) if banco.fiables(combo) and len(escuchas) > 1 else (.5,):
+            motor.NADA = nada
+            salidas.setdefault(f"programa {nada}", []).append("".join(p.word for _, p in motor._votar(red, partes[0]["voces"], fiables=banco.fiables(combo)))
+                                                              if len(escuchas) > 1 else "".join(p.word for p in escuchas[0]))
         for beta, nulo in PESOS if len(escuchas) > 1 else ():
             salidas.setdefault((beta, nulo), []).append(votar(red, beta, nulo))
     return combo, grupo, len(ref), {v: banco.errores(ref, banco.normalizar("".join(t), idioma)) for v, t in salidas.items()}
@@ -55,6 +57,6 @@ if __name__ == "__main__":
         if cuales:
             print(f"\n{nombre}: media de los grupos (sustituidas/omitidas/añadidas en total)")
             orden = sorted(total, key=lambda k: error(total[k], cuales))
-            for k in orden[:25] + [k for k in orden[25:] if len(k[0]) == 1 or k[1] == "programa" and len(k[0]) >= 3][:25]:
+            for k in orden[:25] + [k for k in orden[25:] if len(k[0]) == 1 or k[1] == "programa 0.5" and len(k[0]) >= 3][:25]:
                 e = [sum(total[k][g][0][i] for g in cuales) for i in (1, 2, 3)]
                 print(f"  {error(total[k], cuales):6.2f}  {'+'.join(k[0]):28} {k[1]!s:12} {e[0]}/{e[1]}/{e[2]}")

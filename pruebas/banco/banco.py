@@ -1,10 +1,10 @@
 """Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
-Uso: banco.py CARPETA datos | peliculas | idiomas | nada | detectar [GRUPO...] | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
+Uso: banco.py CARPETA datos | peliculas | idiomas | nada | detectar [GRUPO...] | programa NOMBRE GRUPO... | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
 import io, json, os, platform, re, sys, time, unicodedata, wave
 from itertools import groupby
 from pathlib import Path
 
-RAIZ = Path(__file__).resolve().parents[2]
+RAIZ = Path(os.environ.get("PROGRAMA", Path(__file__).resolve().parents[2]))   # para medir otra versión del programa
 sys.path[:0] = [str(RAIZ), str(Path(__file__).resolve().parent)]
 import numpy as np
 import motor
@@ -234,7 +234,7 @@ def sin_ruido():
     return limpiar
 
 
-def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1), modo="verbatim", solo=False):
+def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(5, 1), modo="verbatim", solo=False):
     """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
     import cohere as c
     carpeta = MODELOS / modelo
@@ -245,7 +245,7 @@ def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1), 
 
     def oir(datos, idioma, voces):
         c.BUSCA, c.PAUSA = corte   # dónde parte el audio: en cuántos segundos busca una pausa, y de cuántas décimas
-        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, None if solo else idioma, desfase, ritmos, modo) for p in ps]
+        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, None if solo else idioma, desfase, ritmo, modo) for p in ps]
         print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
         return palabras
     return oir
@@ -260,15 +260,12 @@ OYENTES = {
     "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
     "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
     "q1": lambda: cohere_propio(COHERE), "q2": lambda: cohere_propio(COHERE, 18.0),
-    "q3": lambda: cohere_propio(COHERE, 9.0, (0.9,)), "q4": lambda: cohere_propio(COHERE, 27.0, (1.1,)),   # más despacio y más deprisa
-    "d1": lambda: cohere_propio(COHERE, 0.0, (1.0,), sin_ruido), "d2": lambda: cohere_propio(COHERE, 18.0, (1.0,), sin_ruido),
-    # Varias velocidades a la vez, promediando ficha a ficha.
-    "v1": lambda: cohere_propio(COHERE, 0.0, (1.0, .92, 1.08)), "v2": lambda: cohere_propio(COHERE, 18.0, (1.0, .92, 1.08)),
+    "q3": lambda: cohere_propio(COHERE, 9.0, 0.9), "q4": lambda: cohere_propio(COHERE, 27.0, 1.1),   # más despacio y más deprisa
+    "d1": lambda: cohere_propio(COHERE, antes=sin_ruido), "d2": lambda: cohere_propio(COHERE, 18.0, antes=sin_ruido),
     # Cortando en la pausa de medio segundo más callada de los últimos 8, que rara vez cae dentro de una palabra.
     "e1": lambda: cohere_propio(COHERE, corte=(8, 5)), "e2": lambda: cohere_propio(COHERE, 18.0, corte=(8, 5)),
     # Sin titubeos ni repeticiones; y sin decirle el idioma.
     "l1": lambda: cohere_propio(COHERE, modo="clean"), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean"), "a1": lambda: cohere_propio(COHERE, solo=True),
-    "u1": lambda: cohere_propio(COHERE, 0.0, (1.0, .84, .92, 1.08, 1.16)),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
 }
 
@@ -302,6 +299,27 @@ def escuchar(oyentes, grupos):
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text(json.dumps({"tardo": time.time() - t, "partes": partes}, ensure_ascii=False))
             print(f"{nombre} {g}: {time.time() - t:.0f} s, {sum(len(p['palabras']) for p in partes)} palabras", flush=True)
+
+
+def programa(nombre, grupos):
+    """El programa entero, del archivo a las líneas de los subtítulos, sin decirle el idioma."""
+    import threading
+    for g in grupos:
+        destino = SALIDAS / nombre / f"{g}.json"
+        if destino.exists():
+            continue
+        t, avisos = time.time(), []
+        video = motor.analizar(DATOS / f"{g}.wav")
+        p = motor.Proyecto(video, video.origenes()[0], "large-v3-turbo", "Latinoamérica", W / "tmp" / nombre)
+        p.borrar_avance()
+        try:
+            p.obtener_texto(avisos.append, lambda f: None, threading.Event())
+        except motor.ErrorUsuario as e:   # nadie habla en todo el audio
+            avisos.append(f"OJO: {e}")
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_text(json.dumps({"tardo": time.time() - t, "partes": [{"desde": 0, "voces": [], "palabras": [
+            (l.inicio, l.fin, f" {l.texto}", 1.0) for l in p.lineas]}]}, ensure_ascii=False))
+        print(f"{nombre} {g}: {time.time() - t:.0f} s, {len(p.lineas)} líneas, idioma {p.estado.get('idioma')}", *[a for a in avisos if "OJO" in a or "gráfica" in a], sep="\n   ", flush=True)
 
 
 def detectar(grupos):
@@ -353,6 +371,11 @@ def leidas(nombre, grupo):
     return json.loads((SALIDAS / nombre / f"{grupo}.json").read_text())["partes"]
 
 
+def fiables(nombres):
+    """Cuántos son de Cohere. Tienen que ir los primeros."""
+    return sum(n[0] not in "wt" for n in nombres)
+
+
 def combinar(nombres, grupo):
     """El texto que sale de la votación del programa entre esos oyentes."""
     texto = []
@@ -361,7 +384,7 @@ def combinar(nombres, grupo):
         if len(escuchas) == 1:
             texto += [p.word for p in escuchas[0]]
         else:
-            texto += [p.word for _, p in motor._votar(motor._alinear(escuchas), partes[0]["voces"])]
+            texto += [p.word for _, p in motor._votar(motor._alinear(escuchas), partes[0]["voces"], fiables=fiables(nombres))]
     return "".join(texto)
 
 
@@ -398,6 +421,8 @@ if __name__ == "__main__":
         nada()
     elif paso == "detectar":
         detectar(sys.argv[3:])
+    elif paso == "programa":
+        programa(sys.argv[3], sys.argv[4:])
     elif paso == "escuchar":
         escuchar(sys.argv[3].split(","), sys.argv[4:])
     else:

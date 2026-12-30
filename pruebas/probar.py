@@ -162,7 +162,8 @@ assert not motor._es_invento("Meanwhile!", 10, 11, [])   # una palabra real dich
 # votación palabra por palabra entre varias escuchas
 from collections import namedtuple
 def pal(t, ini=0): return [motor.Palabra(ini + i * .4, ini + i * .4 + .3, " " + w, .9) for i, w in enumerate(t.split())]
-def vota(*t, voces=()): return " ".join(p.word.strip() for _, p in motor._votar(motor._alinear([pal(x) if isinstance(x, str) else x for x in t]), voces))
+def vota(*t, voces=(), nombres=()):
+    return " ".join(p.word.strip() for _, p in motor._votar(motor._alinear([pal(x) if isinstance(x, str) else x for x in t]), voces, frozenset(nombres)))
 assert vota("the train lifts at seven", "the train leaves at seven", "The train leaves, at seven.").split()[2].startswith("leaves")
 assert vota("that is my segment", "that is my segment Meanwhile", "that is my segment meanwhile") == "that is my segment Meanwhile"
 assert vota("a b c x", "a b c", "a b c") == "a b c"                 # sobra: dos de tres no lo oyeron
@@ -185,6 +186,12 @@ assert vota(a, b, c, voces=[(0, 1.2)]) == "un jour environ" and vota(a, b, b, vo
 x, y = pal("depuis"), pal("un jour environ", 3); assert vota(x + y, x + pal("un jour environ", .4) + y, x + pal("un jour environ", .4) + y, voces=[(0, 5)]) == "depuis un jour environ"
 assert vota([], pal("oh oh oh oh oh oh"), pal("oh oh oh oh oh oh")) == "" and vota([], pal("Meanwhile!"), pal("Meanwhile!")) == "Meanwhile!"
 t = motor._votar(motor._alinear([pal("a b c d"), pal("a z b c d"), pal("a z b c d")])); assert all(x.start <= y.start for (_, x), (_, y) in zip(t, t[1:]))
+# un nombre que escribió el usuario gana a algo parecido, pero no a otra cosa
+assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here") == "Doctor Javago is here"
+assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here", nombres={"zhivago"}) == "Doctor Zhivago is here"
+assert vota("where is the car", "where is the car", "where is Zhivago car", nombres={"zhivago"}) == "where is the car"
+# chino y japonés, letra a letra: cada modelo los reparte a su manera
+assert [x.word for x in motor._por_letras(motor.Palabra(0, 1, "「行く」、OK"))] == ["「行", "く」、", "OK"] and motor._por_letras(motor.Palabra(0, 1, " hello")) == [motor.Palabra(0, 1, " hello")]
 # lo que entendieron las demás viaja con su línea, solo si de verdad cambia
 def otras(*t):
     r = motor._alinear([pal(x) for x in t]); v = motor._votar(r); l = motor._cortar_en_lineas([p for _, p in v]); return motor._otras_versiones(r, [n for n, _ in v], l)

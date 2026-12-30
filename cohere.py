@@ -188,19 +188,17 @@ class Cohere:
 
     # --- escuchar
 
-    def escuchar(self, datos: np.ndarray, idioma: str | None, desfase: float = 0, ritmos: tuple = (1.0,), modo: str = "verbatim"):
+    def escuchar(self, datos: np.ndarray, idioma: str | None, desfase: float = 0, ritmo: float = 1.0, modo: str = "verbatim"):
         """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...]).
-        Con varios «ritmos» oye cada ventana a esas velocidades a la vez y decide cada palabra entre todas. Sin idioma, lo
-        reconoce en cada ventana. El modo «clean» se salta los titubeos y las palabras repetidas."""
-        ventanas, juntas = cortes(datos, desfase, VENTANA * min(1, *ritmos, 1)), max(1, A_LA_VEZ * 2 // (1 + len(ritmos)))
-        for n in range(0, len(ventanas), juntas):
-            grupo = [v for v in ventanas[n:n + juntas] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
+        Sin idioma, lo reconoce en cada ventana. El modo «clean» se salta los titubeos y las palabras repetidas."""
+        ventanas = cortes(datos, desfase, VENTANA * min(1, ritmo))
+        for n in range(0, len(ventanas), A_LA_VEZ):
+            grupo = [v for v in ventanas[n:n + A_LA_VEZ] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
             if grupo:
-                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], r) for a, b in grupo for r in ritmos], idioma, modo, len(ritmos))):
-                    yield b / SR, [(a / SR + i * ritmos[0], a / SR + f * ritmos[0], texto, seguridad) for texto, i, f, seguridad in palabras]
+                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], ritmo) for a, b in grupo], idioma, modo)):
+                    yield b / SR, [(a / SR + i * ritmo, a / SR + f * ritmo, texto, seguridad) for texto, i, f, seguridad in palabras]
 
-    def _varias(self, ondas, idioma, modo, copias=1):
-        """Cada «copias» ondas seguidas son la misma ventana: comparten el texto, y los puntos de cada ficha se promedian."""
+    def _varias(self, ondas, idioma, modo):
         mx, rasgos = self.mx, [_espectro(o, self.filtros) for o in ondas]
         largos = [len(r) for r in rasgos]
         mel = mx.array(np.stack([np.pad(r, ((0, max(largos) - len(r)), (0, 0))) for r in rasgos]))
@@ -209,12 +207,9 @@ class Cohere:
         caches = [([], []) for _ in range(self.de["num_hidden_layers"])]
         pedido = f"<|startofcontext|><|startoftranscript|><|pnc|><|{modo}|><|{idioma or 'unklang'}|>"
         sigue = mx.array([[self.principio, *self.fichas.encode(pedido, add_special_tokens=False).ids]] * len(ondas))
-        cuantas = len(ondas) // copias
-        dichas, seguras, acabadas = [[] for _ in range(cuantas)], [[] for _ in range(cuantas)], set()
+        dichas, seguras, acabadas = [[] for _ in ondas], [[] for _ in ondas], set()
         for _ in range(MAXIMO):
             puntos = self._decir(sigue, memoria, mascara, caches).astype(mx.float32)
-            if copias > 1:
-                puntos = (puntos - mx.logsumexp(puntos, axis=-1, keepdims=True)).reshape(cuantas, copias, -1).mean(1)
             mejor = mx.argmax(puntos, axis=-1)
             seguridad = mx.exp(puntos.max(-1) - mx.logsumexp(puntos, axis=-1))
             mx.eval(mejor, seguridad)
@@ -223,11 +218,11 @@ class Cohere:
                     acabadas.add(k)
                 elif k not in acabadas:
                     dichas[k].append(ficha), seguras[k].append(s)
-            if len(acabadas) == cuantas:
+            if len(acabadas) == len(ondas):
                 break
-            sigue = mx.repeat(mejor, copias)[:, None]
-        for n, k in enumerate(range(0, len(ondas), copias)):   # los momentos salen de la primera copia
-            yield self._situar(dichas[n], seguras[n], {c: e[k:k + 1, : -(-largos[k] // 8)] for c, e in estados.items()}, mel[k:k + 1, :largos[k]])
+            sigue = mejor[:, None]
+        for k, largo in enumerate(largos):
+            yield self._situar(dichas[k], seguras[k], {n: e[k:k + 1, : -(-largo // 8)] for n, e in estados.items()}, mel[k:k + 1, :largo])
 
     def _palabras(self, fichas, seguras) -> list[tuple[str, float]]:
         """Junta las fichas en palabras. Cada una es tan segura como su ficha más dudosa."""
