@@ -269,7 +269,7 @@ OYENTES = {
     # Sin titubeos ni repeticiones; y sin decirle el idioma.
     "l1": lambda: cohere_propio(COHERE, modo="clean"), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean"), "a1": lambda: cohere_propio(COHERE, solo=True),
     "u1": lambda: cohere_propio(COHERE, 0.0, (1.0, .84, .92, 1.08, 1.16)),
-    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"),
+    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
 }
 
 
