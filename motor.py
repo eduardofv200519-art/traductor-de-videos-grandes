@@ -731,6 +731,27 @@ def _alinear(escuchas: list[list]) -> list[list]:
         red = junta[::-1]
         columnas = [np.array([-1 if c[q] is None else numero[_limpia(c[q].word)] for c in red], np.int32) for q in range(n)]
         tiempo = np.array([sum((p.start + p.end) / 2 for p in c if p) / sum(1 for p in c if p) for c in red], np.float32)
+    return _juntar(red)
+
+
+def _juntar(red: list[list]) -> list[list]:
+    """Cerca de un corte, una escucha puede situar una frase varios segundos antes o después que las demás, y quedaría dos
+    veces seguidas: una la oyeron unas y otra el resto. Si ninguna oyó las dos, es la misma: se juntan."""
+    textos, oyeron = ([{f(k, p) for k, p in enumerate(c) if p} for c in red] for f in (lambda k, p: _limpia(p.word), lambda k, p: k))
+    n = 0
+    while n < len(red):
+        for largo in range(min(40, (len(red) - n) // 2), 2, -1):
+            parejas = [(i, i + largo) for i in range(n, n + largo)]
+            if (all(textos[i] & textos[j] for i, j in parejas)
+                    and not set().union(*(oyeron[i] for i, _ in parejas)) & set().union(*(oyeron[j] for _, j in parejas))):
+                for i, j in parejas:
+                    red[j] = [a or b for a, b in zip(red[i], red[j])]
+                    textos[j], oyeron[j] = textos[i] | textos[j], oyeron[i] | oyeron[j]
+                for lista in (red, textos, oyeron):
+                    del lista[n:n + largo]
+                break
+        else:
+            n += 1
     return red
 
 

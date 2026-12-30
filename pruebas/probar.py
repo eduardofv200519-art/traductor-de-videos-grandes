@@ -186,6 +186,10 @@ assert vota(a, b, c, voces=[(0, 1.2)]) == "un jour environ" and vota(a, b, b, vo
 x, y = pal("depuis"), pal("un jour environ", 3); assert vota(x + y, x + pal("un jour environ", .4) + y, x + pal("un jour environ", .4) + y, voces=[(0, 5)]) == "depuis un jour environ"
 assert vota([], pal("oh oh oh oh oh oh"), pal("oh oh oh oh oh oh")) == "" and vota([], pal("Meanwhile!"), pal("Meanwhile!")) == "Meanwhile!"
 t = motor._votar(motor._alinear([pal("a b c d"), pal("a z b c d"), pal("a z b c d")])); assert all(x.start <= y.start for (_, x), (_, y) in zip(t, t[1:]))
+# cerca de un corte, unas escuchas sitúan la frase segundos antes que las demás: no sale dos veces. Si alguna oyó las dos, es que se dijo dos veces
+a, b = pal("well then") + pal("we are planning a big", 2) + pal("barbecue", 9), pal("well then") + pal("we are planning a big", 7) + pal("barbecue", 9)
+assert vota(a, a, b, b, b) == vota(a, a, a, b, b) == "well then we are planning a big barbecue"
+a, b = pal("get out of here"), pal("get out of here", 6); assert [len(motor._alinear(t)) for t in ([a, a, b], [a + b, a + b, b], [a + b, a, b])] == [4, 8, 8]
 # un nombre que escribió el usuario gana a algo parecido, pero no a otra cosa
 assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here") == "Doctor Javago is here"
 assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here", nombres={"zhivago"}) == "Doctor Zhivago is here"
