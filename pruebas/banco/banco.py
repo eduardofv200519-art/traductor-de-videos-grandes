@@ -98,6 +98,9 @@ def peliculas():
             continue
         crudo = subprocess.run([get_ffmpeg_exe(), "-loglevel", "error", "-user_agent", agente, "-ss", str(minuto * 60), "-t", str(MINUTOS_DE_PELICULA * 60),
                                 "-i", video, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], stdout=subprocess.PIPE).stdout
+        if len(crudo) < MINUTOS_DE_PELICULA * 60 * SR * 2 * .98:
+            print(f"{titulo}: solo llegaron {len(crudo) / SR / 120:.1f} minutos; vuelve a intentarlo", flush=True)
+            continue
         dichas = []
         for ini, fin, texto in re.findall(r"(\d+:\d+:\d+[,.]\d+) *--> *(\d+:\d+:\d+[,.]\d+)[^\n]*\n(.*?)(?=\n\s*\n|\Z)", srt.replace("\r", ""), re.S):
             medio = sum(sum(float(x) * k for x, k in zip(t.replace(",", ".").split(":"), (3600, 60, 1))) for t in (ini, fin)) / 2 - minuto * 60
@@ -149,22 +152,40 @@ def cohere(carpeta, desfase=0.0):
     return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
 
 
-def cohere_propio(modelo, desfase=0.0):
-    """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
+def bajar(url, destino):
     import subprocess
+    if not destino.exists():
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        parte = destino.with_name(destino.name + ".parte")
+        subprocess.run(["curl", "-sSfL", "--retry", "5", "-C", "-", "-o", str(parte), url], check=True)
+        parte.replace(destino)
+    return destino
+
+
+def sin_ruido():
+    """GTCRN, el quitarruidos más pequeño de sherpa-onnx (0,5 MB)."""
+    import sherpa_onnx as so
+    red = bajar("https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx", MODELOS / "gtcrn_simple.onnx")
+    q = so.OfflineSpeechDenoiser(so.OfflineSpeechDenoiserConfig(model=so.OfflineSpeechDenoiserModelConfig(
+        gtcrn=so.OfflineSpeechDenoiserGtcrnModelConfig(model=str(red)), num_threads=4)))
+
+    def limpiar(datos):
+        limpio = np.asarray(q.run(datos, SR).samples, np.float32)[:len(datos)]
+        return np.pad(limpio, (0, len(datos) - len(limpio)))
+    return limpiar
+
+
+def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None):
+    """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
     import cohere as c
     carpeta = MODELOS / modelo
     for f in ("config.json", "tokenizer.json", "alignment_tokenizer/tokenizer.json", "model.safetensors"):
-        if not (carpeta / f).exists():
-            (carpeta / f).parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["curl", "-sSfL", "--retry", "5", "-C", "-", "-o", str(carpeta / f"{f}.parte"),
-                            f"https://huggingface.co/mlx-community/{modelo}/resolve/main/{f}"], check=True)
-            (carpeta / f"{f}.parte").replace(carpeta / f)
+        bajar(f"https://huggingface.co/mlx-community/{modelo}/resolve/main/{f}", carpeta / f)
     m = _abiertos.get(carpeta) or c.Cohere(carpeta)
-    _abiertos[carpeta] = m
+    _abiertos[carpeta], antes = m, antes and antes()
 
     def oir(datos, idioma, voces):
-        palabras = [p for _, ps in m.escuchar(datos, idioma, desfase) for p in ps]
+        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, idioma, desfase, ritmos) for p in ps]
         print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
         return palabras
     return oir
@@ -172,12 +193,18 @@ def cohere_propio(modelo, desfase=0.0):
 
 _abiertos = {}
 ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
+COHERE = "cohere-transcribe-2.0-8bit"
 OYENTES = {
     "w0": lambda: whisper(ACTUAL, 0), "w1": lambda: whisper(ACTUAL, 1), "w2": lambda: whisper(ACTUAL, 2),
     "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
     "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
     "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
-    "q1": lambda: cohere_propio("cohere-transcribe-2.0-8bit"), "q2": lambda: cohere_propio("cohere-transcribe-2.0-8bit", 18.0),
+    "q1": lambda: cohere_propio(COHERE), "q2": lambda: cohere_propio(COHERE, 18.0),
+    "q3": lambda: cohere_propio(COHERE, 9.0, (0.9,)), "q4": lambda: cohere_propio(COHERE, 27.0, (1.1,)),   # más despacio y más deprisa
+    "d1": lambda: cohere_propio(COHERE, 0.0, (1.0,), sin_ruido), "d2": lambda: cohere_propio(COHERE, 18.0, (1.0,), sin_ruido),
+    # Varias velocidades a la vez, promediando ficha a ficha.
+    "v1": lambda: cohere_propio(COHERE, 0.0, (1.0, .92, 1.08)), "v2": lambda: cohere_propio(COHERE, 18.0, (1.0, .92, 1.08)),
+    "u1": lambda: cohere_propio(COHERE, 0.0, (1.0, .84, .92, 1.08, 1.16)),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"),
 }
 

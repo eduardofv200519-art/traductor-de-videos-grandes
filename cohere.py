@@ -19,12 +19,12 @@ MAXIMO = 500             # fichas por ventana: el triple de lo que cabe hablando
 _SIGNOS = {"", *",.!?;:…，。！？；：、」』）"}
 
 
-def cortes(datos: np.ndarray, desfase: float = 0) -> list[tuple[int, int]]:
+def cortes(datos: np.ndarray, desfase: float = 0, ventana: float = VENTANA) -> list[tuple[int, int]]:
     """Reparte el audio en ventanas, cada una hasta el momento más callado de sus últimos segundos.
     Con «desfase» la primera es más corta: así otra escucha corta en sitios distintos."""
     pos, salida, paso = 0, [], SR // 10
     while pos < len(datos):
-        fin = pos + int((desfase if desfase and not salida else VENTANA) * SR)
+        fin = pos + int((desfase if desfase and not salida else ventana) * SR)
         if fin < len(datos):
             cola = datos[fin - BUSCA * SR:fin]
             energia = (cola[: len(cola) // paso * paso].reshape(-1, paso) ** 2).mean(1)
@@ -32,6 +32,12 @@ def cortes(datos: np.ndarray, desfase: float = 0) -> list[tuple[int, int]]:
         salida.append((pos, min(fin, len(datos))))
         pos = salida[-1][1]
     return salida
+
+
+def _a_ritmo(onda: np.ndarray, ritmo: float) -> np.ndarray:
+    """La misma onda, dicha más deprisa (1.1) o más despacio (0.9), como un disco a otra velocidad."""
+    n = round(len(onda) / ritmo)
+    return onda if ritmo == 1 else (np.fft.irfft(np.fft.rfft(onda)[: n // 2 + 1], n) * (n / len(onda))).astype(np.float32)
 
 
 # ------------------------------------------------------- lo que ve el modelo
@@ -179,16 +185,18 @@ class Cohere:
 
     # --- escuchar
 
-    def escuchar(self, datos: np.ndarray, idioma: str, desfase: float = 0):
-        """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...])."""
-        ventanas = cortes(datos, desfase)
-        for n in range(0, len(ventanas), A_LA_VEZ):
-            grupo = [v for v in ventanas[n:n + A_LA_VEZ] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
+    def escuchar(self, datos: np.ndarray, idioma: str, desfase: float = 0, ritmos: tuple = (1.0,)):
+        """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...]).
+        Con varios «ritmos» oye cada ventana a esas velocidades a la vez y decide cada palabra entre todas."""
+        ventanas, juntas = cortes(datos, desfase, VENTANA * min(1, *ritmos, 1)), max(1, A_LA_VEZ * 2 // (1 + len(ritmos)))
+        for n in range(0, len(ventanas), juntas):
+            grupo = [v for v in ventanas[n:n + juntas] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
             if grupo:
-                for (a, b), palabras in zip(grupo, self._varias([datos[a:b] for a, b in grupo], idioma)):
-                    yield b / SR, [(a / SR + i, a / SR + f, texto, seguridad) for texto, i, f, seguridad in palabras]
+                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], r) for a, b in grupo for r in ritmos], idioma, len(ritmos))):
+                    yield b / SR, [(a / SR + i * ritmos[0], a / SR + f * ritmos[0], texto, seguridad) for texto, i, f, seguridad in palabras]
 
-    def _varias(self, ondas, idioma):
+    def _varias(self, ondas, idioma, copias=1):
+        """Cada «copias» ondas seguidas son la misma ventana: comparten el texto, y los puntos de cada ficha se promedian."""
         mx, rasgos = self.mx, [_espectro(o, self.filtros) for o in ondas]
         largos = [len(r) for r in rasgos]
         mel = mx.array(np.stack([np.pad(r, ((0, max(largos) - len(r)), (0, 0))) for r in rasgos]))
@@ -197,9 +205,12 @@ class Cohere:
         caches = [([], []) for _ in range(self.de["num_hidden_layers"])]
         pedido = "<|startofcontext|><|startoftranscript|><|pnc|><|verbatim|>" + f"<|{idioma}|>"
         sigue = mx.array([[self.principio, *self.fichas.encode(pedido, add_special_tokens=False).ids]] * len(ondas))
-        dichas, seguras, acabadas = [[] for _ in ondas], [[] for _ in ondas], set()
+        cuantas = len(ondas) // copias
+        dichas, seguras, acabadas = [[] for _ in range(cuantas)], [[] for _ in range(cuantas)], set()
         for _ in range(MAXIMO):
             puntos = self._decir(sigue, memoria, mascara, caches).astype(mx.float32)
+            if copias > 1:
+                puntos = (puntos - mx.logsumexp(puntos, axis=-1, keepdims=True)).reshape(cuantas, copias, -1).mean(1)
             mejor = mx.argmax(puntos, axis=-1)
             seguridad = mx.exp(puntos.max(-1) - mx.logsumexp(puntos, axis=-1))
             mx.eval(mejor, seguridad)
@@ -208,11 +219,11 @@ class Cohere:
                     acabadas.add(k)
                 elif k not in acabadas:
                     dichas[k].append(ficha), seguras[k].append(s)
-            if len(acabadas) == len(ondas):
+            if len(acabadas) == cuantas:
                 break
-            sigue = mejor[:, None]
-        for k, largo in enumerate(largos):
-            yield self._situar(dichas[k], seguras[k], idioma, {n: e[k:k + 1, : -(-largo // 8)] for n, e in estados.items()}, mel[k:k + 1, :largo])
+            sigue = mx.repeat(mejor, copias)[:, None]
+        for n, k in enumerate(range(0, len(ondas), copias)):   # los momentos salen de la primera copia
+            yield self._situar(dichas[n], seguras[n], idioma, {c: e[k:k + 1, : -(-largos[k] // 8)] for c, e in estados.items()}, mel[k:k + 1, :largos[k]])
 
     def _palabras(self, fichas, seguras, idioma) -> list[tuple[str, float]]:
         """Junta las fichas en palabras. Cada una es tan segura como su ficha más dudosa."""
