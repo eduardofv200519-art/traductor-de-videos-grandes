@@ -1,6 +1,11 @@
-"""Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
-Uso: banco.py CARPETA datos | peliculas | idiomas | nada | detectar [GRUPO...] | programa NOMBRE GRUPO... | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
-import io, json, os, platform, re, sys, time, unicodedata, wave
+"""Banco de pruebas: hace que el programa escuche audios malos con transcripción y cuenta las palabras equivocadas.
+Uso: banco.py CARPETA datos | peliculas | idiomas | nada                      prepara los audios (unos 2 GB)
+     banco.py CARPETA programa NOMBRE [GRUPO...]                              escucha con el programa entero
+     banco.py CARPETA escuchar OYENTE[,OYENTE...] [GRUPO...]                  o con cada escucha por separado: w0-w2, t0-t2 y e1-e4
+     banco.py CARPETA puntuar NOMBRE[,OYENTE+OYENTE...] [GRUPO...]            errores de cada una, y de la votación entre varias
+     banco.py CARPETA detectar [GRUPO...]                                     ¿reconoce el idioma?
+Los grupos acabados en _a son para ajustar, y los acabados en _b solo para confirmar el resultado."""
+import io, json, os, re, sys, time, unicodedata, wave
 from itertools import groupby
 from pathlib import Path
 
@@ -47,11 +52,14 @@ def audio(fila):
 
 
 def preparar():
-    """Mitad «a» para ajustar y mitad «b» para el examen final. Los clips van seguidos, con una pausa, como escenas de una película."""
+    """Mitad «a» para ajustar y mitad «b» para el examen final. Los clips van seguidos, con una pausa, como escenas de una película.
+    Los de Voices-in-the-Wild-Bench y Meanwhile no dicen qué licencia tienen: sirven para medir, no para volver a publicarlos.
+    CHiME-6 es CC BY-SA 4.0."""
     from rapidfuzz.distance import Levenshtein
-    D = W / "descargas"
+    D, HF = W / "descargas", "https://huggingface.co/datasets"
+    vitw, cenas = f"{HF}/zhifeixie/Voices-in-the-Wild-Bench/resolve/788f5d72c6b0e9091b5c2e432370923b6f9f0660/data", f"{HF}/argmaxinc/chime-6/resolve/27dad5f3d4f99d17d5dffb6a012d1abd1c04e05f/data"
     for tipo in "distortion dropout echo far_field mixed noise obstructed recording".split():
-        filas = leer(D / f"vitw_real_{tipo}.parquet")
+        filas = leer(bajar(f"{vitw}/real_{tipo}-00000-of-00001.parquet", D / f"vitw_real_{tipo}.parquet"))
         for idioma, elegidas in (("en", [f for f in filas if not CHINO.search(f["answer"])]), ("zh", [f for f in filas if CHINO.search(f["answer"])])):
             for mitad, suyas in (("a", elegidas[::2]), ("b", elegidas[1::2])):
                 if idioma == "zh" and mitad == "a":
@@ -61,7 +69,7 @@ def preparar():
                     trozos += [audio(f), np.zeros(int(SR * azar.uniform(.8, 2.2)), np.float32)]
                 guardar(f"{tipo}_{idioma}_{mitad}", trozos, "\n".join(f["answer"] for f in suyas), idioma)
     for n, mitad in ((0, "a"), (1, "b")):   # cenas de cuatro personas en su cocina, con el micrófono lejos
-        f = leer(D / f"chime6_{n}.parquet")[0]
+        f = leer(bajar(f"{cenas}/test-0000{n}-of-00002.parquet", D / f"chime6_{n}.parquet"))[0]
         turnos = [(q, next(g)[1]) for q, g in groupby(zip(f["speakers"], f["timestamps_start"]), lambda t: t[0])]
         dichos = [(q, [p for _, p in g]) for q, g in groupby(zip(f["word_speakers"], f["transcript"]), lambda t: t[0])]
         # Cuando dos hablan a la vez, las dos listas no siguen siempre el mismo orden: se casan por quién habla.
@@ -70,7 +78,7 @@ def preparar():
         primero, ultimo = (next(d for t, d in casados if t >= borde) for borde in (desde, hasta))
         texto = [p for _, palabras in dichos[primero:ultimo] for p in palabras]
         guardar(f"cena_en_{mitad}", [audio(f)[desde * SR:hasta * SR]], " ".join(texto))
-    filas = leer(D / "meanwhile.parquet")
+    filas = leer(bajar(f"{HF}/distil-whisper/meanwhile/resolve/5a6b431a268523a6603f199d859fc25a24c22900/data/test-00000-of-00001-313dec7dc01b89d3.parquet", D / "meanwhile.parquet"))
     for mitad, suyas in (("a", filas[::2]), ("b", filas[1::2])):
         guardar(f"tv_en_{mitad}", [y for f in suyas for y in (audio(f), np.zeros(SR, np.float32))], "\n".join(f["text"] for f in suyas))
 
@@ -183,165 +191,30 @@ def nada():
 
 # ----------------------------------------------------------- los oyentes
 
-def whisper(carpeta, manera, **cambios):
-    import ctranslate2
-    from faster_whisper import WhisperModel
-    mac = sys.platform == "darwin" and platform.machine() == "arm64"
-    m = _abiertos.get(carpeta) or WhisperModel(str(carpeta), device="mps" if mac else "cpu", compute_type="int8", cpu_threads=4)
-    _abiertos[carpeta] = m
-    opciones = {**motor.ESCUCHAS[manera], **cambios}
-
-    def oir(datos, idioma, voces):
-        ctranslate2.set_random_seed(len(datos) + manera)
-        ejemplo = motor.EJEMPLOS.get(idioma) if opciones.get("condition_on_previous_text") else None
-        salida, repetibles = [], motor.EJEMPLOS.get(idioma, "")
-        for s in m.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, initial_prompt=ejemplo, **opciones)[0]:
-            if s.words and not motor._es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces, "vad_filter" in opciones, repetibles):
-                salida += [(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words]
-        return salida
-    return oir
-
-
-def whisper_por_tandas(carpeta):
-    """Como lo usan los autores de TheWhisper: tramos hablados de hasta 30 s, sin fichas de tiempo y varios a la vez."""
-    from faster_whisper import BatchedInferencePipeline
-    whisper(carpeta, 1)
-    m = BatchedInferencePipeline(_abiertos[carpeta])
-
-    def oir(datos, idioma, voces):
-        salida = []
-        for s in m.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, batch_size=4, without_timestamps=True, vad_parameters=motor.VAD)[0]:
-            salida += [(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words or ()]
-        return salida
-    return oir
-
-
-def cohere(carpeta, desfase=0.0):
-    from cohere_oido import Cohere
-    c = _abiertos.get(carpeta) or Cohere(str(carpeta))
-    _abiertos[carpeta] = c
-    return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
-
-
-def sin_ruido():
-    """GTCRN, el quitarruidos más pequeño de sherpa-onnx (0,5 MB)."""
-    import sherpa_onnx as so
-    red = bajar("https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx", MODELOS / "gtcrn_simple.onnx")
-    q = so.OfflineSpeechDenoiser(so.OfflineSpeechDenoiserConfig(model=so.OfflineSpeechDenoiserModelConfig(
-        gtcrn=so.OfflineSpeechDenoiserGtcrnModelConfig(model=str(red)), num_threads=4)))
-
-    def limpiar(datos):
-        limpio = np.asarray(q.run(datos, SR).samples, np.float32)[:len(datos)]
-        return np.pad(limpio, (0, len(datos) - len(limpio)))
-    return limpiar
-
-
-def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(8, 5), modo="verbatim", solo=False):
-    """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
-    import cohere as c
-    carpeta = MODELOS / modelo
-    for f in ("config.json", "tokenizer.json", "alignment_tokenizer/tokenizer.json", "model.safetensors"):
-        bajar(f"https://huggingface.co/mlx-community/{modelo}/resolve/main/{f}", carpeta / f)
-    m = _abiertos.get(carpeta) or c.Cohere(carpeta)
-    _abiertos[carpeta], antes = m, antes and antes()
-
-    def oir(datos, idioma, voces):
-        c.BUSCA, c.PAUSA = corte   # dónde parte el audio: en cuántos segundos busca una pausa, y de cuántas décimas
-        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, None if solo else idioma, desfase, ritmo, modo) for p in ps]
-        print(memoria(m.mx), flush=True)
-        return palabras
-    return oir
-
-
-def memoria(mx) -> str:
-    return f"   memoria: {mx.get_active_memory() / 1e9:.2f} GB en uso, {mx.get_cache_memory() / 1e9:.2f} GB reservados, máximo {mx.get_peak_memory() / 1e9:.2f} GB"
-
-
-def qwen(repo, desfase=0.0, ventana=35, nombres=None):
-    """Qwen3-ASR y Mega-ASR, su versión entrenada con audios malos, leídos con el paquete mlx-audio. No dicen cuándo se oye
-    cada palabra: llevan el principio y el final de su ventana, y «con_momentos» las sitúa."""
-    import mlx.core as mx
-    import cohere as c
-    from mlx_audio.lm.models.cache import KVCache
-    from mlx_audio.stt import load
-    carpeta = MODELOS / repo
-    for f in ("config.json", "generation_config.json", "chat_template.json", "merges.txt", "vocab.json", "tokenizer_config.json", "preprocessor_config.json",
-              "model.safetensors.index.json", "model.safetensors"):
-        bajar(f"https://huggingface.co/mlx-community/{repo}/resolve/main/{f}", carpeta / f)
-    mx.set_cache_limit(1 << 30)
-    m = _abiertos.get(carpeta) or load(str(carpeta))._model
-    _abiertos[carpeta], fichas, finales = m, m._tokenizer, m._eos_token_ids()
-
-    def oir(datos, idioma, voces):
-        c.BUSCA, c.PAUSA = 8, 5
-        ventanas, salida = c.cortes(datos, desfase, ventana), []
-        for n in range(0, len(ventanas), 4):
-            grupo, entradas = ventanas[n:n + 4], []
-            for a, b in grupo:
-                rasgos, mascara, cuantas = m._preprocess_audio(np.pad(datos[a:b], (0, max(z - y for y, z in grupo) - (b - a))))
-                entradas.append(m._build_inputs_embeds(m._build_prompt(cuantas, idioma, nombres), m.get_audio_features(rasgos, mascara))[0])
-            cache = [KVCache() for _ in range(m.config.text_config.num_hidden_layers)]
-            puntos = m._forward_with_embeds(mx.stack(entradas), cache)[:, -1].astype(mx.float32)
-            dichas, acabadas = [[] for _ in grupo], set()
-            for _ in range(15 * ventana):
-                mejor, seguridad = mx.argmax(puntos, -1), mx.exp(puntos.max(-1) - mx.logsumexp(puntos, -1))
-                mx.eval(mejor, seguridad)
-                for k, (ficha, s) in enumerate(zip(mejor.tolist(), seguridad.tolist())):
-                    if ficha in finales:
-                        acabadas.add(k)
-                    elif k not in acabadas:
-                        dichas[k].append((ficha, s))
-                if len(acabadas) == len(grupo):
-                    break
-                puntos = m._forward_with_embeds(m.model.embed_tokens(mejor[:, None]), cache)[:, -1].astype(mx.float32)
-            for (a, b), suyas in zip(grupo, dichas):
-                largos = [len(fichas.decode([f for f, _ in suyas[:i + 1]], skip_special_tokens=True)) for i in range(len(suyas))]
-                texto, palabras = fichas.decode([f for f, _ in suyas], skip_special_tokens=True), []
-                for w in re.finditer(r"\S+", texto):
-                    palabras.append((" " + w.group(), min((s for (_, s), i, f in zip(suyas, [0] + largos, largos) if f > w.start() and i < w.end()), default=0.5)))
-                salida += [(a / SR, b / SR, p, s) for p, s in c._sin_bucles(palabras)]
-        print(memoria(mx), flush=True)
-        return salida
-    return oir
-
-
-def qwen_propio(repo, desfase=0.0, ventana=35):
-    """Los mismos, con el lector del programa (qwen.py), que no necesita mlx-audio."""
-    import qwen as lector
-    carpeta = MODELOS / repo
-    for f in ("config.json", "merges.txt", "vocab.json", "tokenizer_config.json", "model.safetensors"):
-        bajar(f"https://huggingface.co/mlx-community/{repo}/resolve/main/{f}", carpeta / f)
-    m = _abiertos.get((carpeta, "propio")) or lector.Qwen(carpeta)
-    _abiertos[carpeta, "propio"] = m
-
-    def oir(datos, idioma, voces):
-        salida = [(a, b, p, s) for a, b, ps in m.escuchar(datos, idioma, desfase, os.environ.get("NOTAS", ""), ventana) for p, s in ps]
-        print(memoria(m.mx), flush=True)
-        return salida
-    return oir
-
-
+ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))   # el Whisper de las versiones anteriores
+THEWHISPER = MODELOS / "thewhisper-ct2"                                # lo que sale de convertir.py
 _abiertos = {}
-ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
-COHERE = "cohere-transcribe-2.0-8bit"
-OYENTES = {
-    "w0": lambda: whisper(ACTUAL, 0), "w1": lambda: whisper(ACTUAL, 1), "w2": lambda: whisper(ACTUAL, 2),
-    "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
-    "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
-    "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
-    "q1": lambda: cohere_propio(COHERE, corte=(5, 1)), "q2": lambda: cohere_propio(COHERE, 18.0, corte=(5, 1)),   # cortando donde menos se oye
-    "q3": lambda: cohere_propio(COHERE, 9.0, 0.9, corte=(5, 1)), "q4": lambda: cohere_propio(COHERE, 27.0, 1.1, corte=(5, 1)),   # más despacio y más deprisa
-    "d1": lambda: cohere_propio(COHERE, antes=sin_ruido, corte=(5, 1)), "d2": lambda: cohere_propio(COHERE, 18.0, antes=sin_ruido, corte=(5, 1)),
-    # Cortando en la pausa de medio segundo más callada de los últimos 8: las del programa.
-    "e1": lambda: cohere_propio(COHERE), "e2": lambda: cohere_propio(COHERE, 18.0), "e3": lambda: cohere_propio(COHERE, 9.0, 0.9), "e4": lambda: cohere_propio(COHERE, 27.0, 1.1),
-    # Sin titubeos ni repeticiones; y sin decirle el idioma.
-    "l1": lambda: cohere_propio(COHERE, modo="clean", corte=(5, 1)), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean", corte=(5, 1)),
-    "a1": lambda: cohere_propio(COHERE, solo=True, corte=(5, 1)),
-    "x1": lambda: qwen("Mega-ASR-8bit"), "x2": lambda: qwen("Mega-ASR-8bit", 18.0), "x3": lambda: qwen("Mega-ASR-8bit", 0.0, 120),
-    "y1": lambda: qwen("Qwen3-ASR-1.7B-8bit"), "y2": lambda: qwen("Qwen3-ASR-1.7B-8bit", 18.0), "y3": lambda: qwen("Qwen3-ASR-1.7B-8bit", 0.0, 120), "z1": lambda: qwen("Qwen3-ASR-0.6B-8bit"),
-    "r1": lambda: qwen_propio("Mega-ASR-8bit"), "r2": lambda: qwen_propio("Mega-ASR-8bit", 18.0), "s1": lambda: qwen_propio("Qwen3-ASR-1.7B-8bit"), "s2": lambda: qwen_propio("Qwen3-ASR-1.7B-8bit", 18.0),
-    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
-}
+
+
+def oido_con(letra):
+    """w: el Whisper de las versiones anteriores; t: TheWhisper; e: Cohere."""
+    if letra not in _abiertos:
+        if letra == "e":
+            import cohere
+            repo, version = motor.COHERE
+            for f in ("config.json", "tokenizer.json", "alignment_tokenizer/tokenizer.json", "model.safetensors"):
+                bajar(f"https://huggingface.co/{repo}/resolve/{version}/{f}", MODELOS / "cohere" / f)
+            _abiertos[letra] = motor.Oido.__new__(motor.Oido)
+            _abiertos[letra].cohere = cohere.Cohere(MODELOS / "cohere")
+        else:
+            _abiertos[letra] = motor.Oido(str(ACTUAL if letra == "w" else THEWHISPER), "", print)
+    return _abiertos[letra]
+
+
+def oyente(nombre):
+    """Las escuchas que hace el programa, una a una: w0, w1, w2, t0, t1 y t2 son las de Whisper, y e1, e2, e3 y e4 las de Cohere."""
+    oido, manera = oido_con(nombre[0]), motor.CON_COHERE[int(nombre[1]) - 1] if nombre[0] == "e" else int(nombre[1])
+    return lambda datos, idioma, voces: [tuple(p) for _, palabras in oido.escuchar(datos, idioma, manera, voces) for p in palabras]
 
 
 def trozos(grupo):
@@ -366,7 +239,7 @@ def escuchar(oyentes, grupos):
             destino = SALIDAS / nombre / f"{g}.json"
             if destino.exists():
                 continue
-            oir = oir or OYENTES[nombre]()
+            oir = oir or oyente(nombre)
             idioma, t, partes = json.loads((DATOS / f"{g}.json").read_text())["idioma"], time.time(), []
             for desde, datos, voces in trozos(g):
                 partes.append({"desde": desde, "voces": voces, "palabras": oir(datos, idioma, voces)})
@@ -378,7 +251,7 @@ def escuchar(oyentes, grupos):
 def programa(nombre, grupos):
     """El programa entero, del archivo a las líneas de los subtítulos, sin decirle el idioma. En NOTAS, los nombres de los personajes."""
     import threading
-    for g in grupos:
+    for g in grupos or sorted(p.stem for p in DATOS.glob("*.wav")):
         destino = SALIDAS / nombre / f"{g}.json"
         if destino.exists():
             continue
@@ -399,17 +272,15 @@ def programa(nombre, grupos):
 def detectar(grupos):
     """¿Reconoce cada modelo de Whisper el idioma, con el mismo método del programa?"""
     import threading
-    for nombre in ("w1", "t1"):
-        OYENTES[nombre]()
-        oido = motor.Oido.__new__(motor.Oido)
-        oido.modelo = _abiertos[ACTUAL if nombre == "w1" else MODELOS / "thewhisper-ct2"]
+    for letra in "wt":
+        oido = oido_con(letra)
         malos = []
         for g in grupos or sorted(p.stem for p in DATOS.glob("*_a.wav")):
             with wave.open(str(DATOS / f"{g}.wav")) as w:
                 r = oido.idioma_de(w, threading.Event())
             if not r or r[0][0] != referencia(g)[1] or r[0][1] < .8:
                 malos.append(f"{g}: " + (" ".join(f"{i} {v:.2f}" for i, v in r[:3]) or "nada"))
-        print(f"{nombre}: {len(malos)} dudosos o equivocados", *malos, sep="\n   ", flush=True)
+        print(f"{letra}: {len(malos)} dudosos o equivocados", *malos, sep="\n   ", flush=True)
 
 
 # ------------------------------------------------------------ la medida
@@ -446,42 +317,15 @@ def leidas(nombre, grupo):
     return json.loads((SALIDAS / nombre / f"{grupo}.json").read_text())["partes"]
 
 
-def con_momentos(palabras, guia):
-    """Pone cada palabra en el momento en que la oyó otra escucha; las que esa no oyó, entre sus vecinas."""
-    from difflib import SequenceMatcher
-    salida = []
-    for (a, b), suyas in groupby(palabras, lambda p: (p.start, p.end)):
-        suyas, cerca = list(suyas), [p for p in guia if a - 1 < (p.start + p.end) / 2 < b + 1]
-        cuando = [None] * len(suyas)
-        for i, j, n in SequenceMatcher(None, [motor._limpia(p.word) for p in suyas], [motor._limpia(p.word) for p in cerca], autojunk=False).get_matching_blocks():
-            cuando[i:i + n] = [(p.start, p.end) for p in cerca[j:j + n]]
-        for falta, cuales in groupby(range(len(suyas)), lambda i: cuando[i] is None):
-            if falta:
-                cuales = list(cuales)
-                i, j, n = cuales[0], cuales[-1] + 1, len(cuales)
-                fin = cuando[j][0] if j < len(suyas) else min(b, cuando[i - 1][1] + .35 * n) if i else b
-                ini = cuando[i - 1][1] if i else max(a, fin - .35 * n)
-                paso = max(0, fin - ini) / n
-                cuando[i:j] = [(ini + k * paso, ini + (k + 1) * paso) for k in range(n)]
-        salida += [p._replace(start=x, end=y) for p, (x, y) in zip(suyas, cuando)]
-    return salida
-
-
 def oidas(nombres, grupo):
     """Trozo a trozo, lo que oyó cada uno, y los momentos en que hay voz."""
-    guia = next((g for g in ("e1", "t1") if (SALIDAS / g / f"{grupo}.json").exists()), None) if any(n[0] in "xyzrs" for n in nombres) and len(nombres) > 1 else None
-    guias = leidas(guia, grupo) if guia else [None] * 999
-    for guia, *partes in zip(guias, *(leidas(n, grupo) for n in nombres)):
-        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
-        if guia:
-            ella = [q for p in guia["palabras"] for q in motor._por_letras(motor.Palabra(*p))]
-            escuchas = [con_momentos(e, ella) if n[0] in "xyzrs" else e for n, e in zip(nombres, escuchas)]
-        yield escuchas, partes[0]["voces"]
+    for partes in zip(*(leidas(n, grupo) for n in nombres)):
+        yield [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes], partes[0]["voces"]
 
 
 def fiables(nombres):
-    """Cuántos son de Cohere, o de los que inventan tan poco como él. Tienen que ir los primeros."""
-    return sum(n[0] not in "wt" for n in nombres)
+    """Cuántas escuchas son de Cohere. Tienen que ir las primeras."""
+    return sum(n[0] == "e" for n in nombres)
 
 
 def combinar(nombres, grupo):
