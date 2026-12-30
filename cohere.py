@@ -95,9 +95,13 @@ class Cohere:
         self.filtros, self.p = _filtros(), {}
         for archivo in sorted(carpeta.glob("model*.safetensors")):
             self.p.update(mx.load(str(archivo)))
-        for nombre, p in self.p.items():   # MLX pone los canales al final
-            if p.ndim == 4 or p.ndim == 3 and not nombre.startswith("preprocessor."):
-                self.p[nombre] = p.transpose(0, 2, 3, 1) if p.ndim == 4 else p.transpose(0, 2, 1)
+        procesador = mx.default_device() == mx.Device(mx.cpu)   # solo para las pruebas: ahí el formato corto va lentísimo
+        for nombre, p in self.p.items():
+            if procesador and p.dtype == mx.bfloat16:
+                p = p.astype(mx.float32)
+            if p.ndim == 4 or p.ndim == 3 and not nombre.startswith("preprocessor."):   # MLX pone los canales al final
+                p = p.transpose(0, 2, 3, 1) if p.ndim == 4 else p.transpose(0, 2, 1)
+            self.p[nombre] = p
         self.tipo = self.p["encoder.final_norm.weight"].dtype
 
     # --- las piezas
@@ -188,7 +192,11 @@ class Cohere:
             x = x + self._atencion(f"{c}.cross_attention", self._norma(f"{c}.cross_norm", x), mascara[:, None, None], self.de["num_attention_heads"],
                                    nombres, "o_proj", ajena, memoria)
             x = x + self._red(f"{c}.ffn", self._norma(f"{c}.ffn_norm", x))
-        return self._norma("transf_decoder._decoder.final_norm", x[:, -1]) @ self.p["transf_decoder._decoder.embedding.token_embedding.weight"].T
+        return self._elegir(self._norma("transf_decoder._decoder.final_norm", x[:, -1]))
+
+    def _elegir(self, x):
+        """Los puntos de cada ficha posible: la tabla de entrada, leída al revés."""
+        return x @ self.p["transf_decoder._decoder.embedding.token_embedding.weight"].T
 
     def _bordes(self, estado, mel):
         """Cuánto se parece cada centésima de segundo al principio y al final de una palabra."""
@@ -318,7 +326,7 @@ def _repartir(puntos: np.ndarray, letras: list[int], nada: int) -> list[tuple[in
     camino = np.empty(total, np.int64)
     for t in range(total - 1, -1, -1):
         camino[t] = e
-        e -= viene[t, e]
+        e -= int(viene[t, e])
     desde, hasta = np.searchsorted(camino, np.arange(len(estados))), np.searchsorted(camino, np.arange(len(estados)), "right")
     return [(int(desde[n]), int(hasta[n]), total) for n in range(1, len(estados), 2)]
 
