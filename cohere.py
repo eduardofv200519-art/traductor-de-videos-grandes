@@ -6,6 +6,7 @@ Canuma, y © 2026 Neywa Labs Inc.), que a su vez adapta el de Hugging Face Trans
 
 import json
 import math
+import re
 import unicodedata
 from pathlib import Path
 
@@ -18,6 +19,7 @@ PAUSA = 1                # décimas de segundo que dura ese silencio
 A_LA_VEZ = 4             # ventanas que atiende juntas: la gráfica rinde más
 MAXIMO = 500             # fichas por ventana: el triple de lo que cabe hablando rápido
 _SIGNOS = {"", *",.!?;:…，。！？；：、」』）"}
+_SIN_ESPACIOS = re.compile("[\u3040-\u30ff\u3400-\u9fff]")   # japonés y chino
 
 
 def cortes(datos: np.ndarray, desfase: float = 0, ventana: float = VENTANA) -> list[tuple[int, int]]:
@@ -186,17 +188,18 @@ class Cohere:
 
     # --- escuchar
 
-    def escuchar(self, datos: np.ndarray, idioma: str, desfase: float = 0, ritmos: tuple = (1.0,)):
+    def escuchar(self, datos: np.ndarray, idioma: str | None, desfase: float = 0, ritmos: tuple = (1.0,), modo: str = "verbatim"):
         """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...]).
-        Con varios «ritmos» oye cada ventana a esas velocidades a la vez y decide cada palabra entre todas."""
+        Con varios «ritmos» oye cada ventana a esas velocidades a la vez y decide cada palabra entre todas. Sin idioma, lo
+        reconoce en cada ventana. El modo «clean» se salta los titubeos y las palabras repetidas."""
         ventanas, juntas = cortes(datos, desfase, VENTANA * min(1, *ritmos, 1)), max(1, A_LA_VEZ * 2 // (1 + len(ritmos)))
         for n in range(0, len(ventanas), juntas):
             grupo = [v for v in ventanas[n:n + juntas] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
             if grupo:
-                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], r) for a, b in grupo for r in ritmos], idioma, len(ritmos))):
+                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], r) for a, b in grupo for r in ritmos], idioma, modo, len(ritmos))):
                     yield b / SR, [(a / SR + i * ritmos[0], a / SR + f * ritmos[0], texto, seguridad) for texto, i, f, seguridad in palabras]
 
-    def _varias(self, ondas, idioma, copias=1):
+    def _varias(self, ondas, idioma, modo, copias=1):
         """Cada «copias» ondas seguidas son la misma ventana: comparten el texto, y los puntos de cada ficha se promedian."""
         mx, rasgos = self.mx, [_espectro(o, self.filtros) for o in ondas]
         largos = [len(r) for r in rasgos]
@@ -204,7 +207,7 @@ class Cohere:
         oido, mascara, estados = self._oir(mel.astype(self.tipo), mx.array(largos))
         memoria = self._por("model.decoder.proj", oido)
         caches = [([], []) for _ in range(self.de["num_hidden_layers"])]
-        pedido = "<|startofcontext|><|startoftranscript|><|pnc|><|verbatim|>" + f"<|{idioma}|>"
+        pedido = f"<|startofcontext|><|startoftranscript|><|pnc|><|{modo}|><|{idioma or 'unklang'}|>"
         sigue = mx.array([[self.principio, *self.fichas.encode(pedido, add_special_tokens=False).ids]] * len(ondas))
         cuantas = len(ondas) // copias
         dichas, seguras, acabadas = [[] for _ in range(cuantas)], [[] for _ in range(cuantas)], set()
@@ -224,12 +227,12 @@ class Cohere:
                 break
             sigue = mx.repeat(mejor, copias)[:, None]
         for n, k in enumerate(range(0, len(ondas), copias)):   # los momentos salen de la primera copia
-            yield self._situar(dichas[n], seguras[n], idioma, {c: e[k:k + 1, : -(-largos[k] // 8)] for c, e in estados.items()}, mel[k:k + 1, :largos[k]])
+            yield self._situar(dichas[n], seguras[n], {c: e[k:k + 1, : -(-largos[k] // 8)] for c, e in estados.items()}, mel[k:k + 1, :largos[k]])
 
-    def _palabras(self, fichas, seguras, idioma) -> list[tuple[str, float]]:
+    def _palabras(self, fichas, seguras) -> list[tuple[str, float]]:
         """Junta las fichas en palabras. Cada una es tan segura como su ficha más dudosa."""
-        letras, grupos = idioma in ("ja", "zh"), []
         leer = lambda f: self.fichas.decode(f, skip_special_tokens=True)
+        letras, grupos = bool(_SIN_ESPACIOS.search(leer(fichas))), []
         for f, s in zip(fichas, seguras):
             pieza = self.fichas.id_to_token(f) or ""
             if pieza.startswith("<|") and pieza.endswith("|>"):
@@ -245,10 +248,10 @@ class Cohere:
                 grupos[-1][0].append(f), grupos[-1][1].append(s)
         return [(separa + leer(f).strip(), min(s)) for f, s, separa in grupos if leer(f).strip()]
 
-    def _situar(self, fichas, seguras, idioma, estados, mel) -> list[tuple[str, float, float, float]]:
+    def _situar(self, fichas, seguras, estados, mel) -> list[tuple[str, float, float, float]]:
         """Busca en qué momento se dice cada palabra: primero sus letras, y luego los bordes que mejor le encajan."""
         mx, largo = self.mx, mel.shape[1]
-        palabras = self._palabras(fichas, seguras, idioma)
+        palabras = self._palabras(fichas, seguras)
         suyas = [[l for l in self.letras.encode(unicodedata.normalize("NFKC", p.strip()).casefold(), add_special_tokens=False).ids if l != self.nada]
                  for p, _ in palabras]
         todas, tiempos = [l for ls in suyas for l in ls], [None] * len(palabras)

@@ -12,6 +12,7 @@ import motor
 W, SR = Path(sys.argv[1]), 16000
 DATOS, SALIDAS, MODELOS = W / "datos", W / "salidas", W / "modelos"
 CHINO = re.compile(r"[\u4e00-\u9fff]")
+AGENTE = "subtitle-asr-evaluation/1.0"
 
 
 # ------------------------------------------------------------ los audios
@@ -23,6 +24,16 @@ def guardar(grupo, trozos, texto, idioma="en", **mas):
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(SR), w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
     (DATOS / f"{grupo}.json").write_text(json.dumps({"texto": texto, "idioma": idioma, "segundos": len(x) / SR, **mas}, ensure_ascii=False))
     print(f"{grupo}: {len(x) / SR / 60:.1f} min, {len(texto.split())} palabras", flush=True)
+
+
+def bajar(url, destino):
+    import subprocess
+    if not destino.exists():
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        parte = destino.with_name(destino.name + ".parte")
+        subprocess.run(["curl", "-sSfL", "--retry", "5", "-A", AGENTE, "-C", "-", "-o", str(parte), url], check=True)
+        parte.replace(destino)
+    return destino
 
 
 def leer(ruta):
@@ -78,7 +89,6 @@ MINUTOS_DE_PELICULA = 20
 def peliculas():
     import hashlib, subprocess, urllib.parse, urllib.request
     from imageio_ffmpeg import get_ffmpeg_exe
-    agente = "subtitle-asr-evaluation/1.0"
     for titulo, idioma, mitad, minuto in PELICULAS:
         grupo = f"peli-{re.sub(r'[^a-z0-9]+', '-', titulo.lower())[:24].strip('-')}_{idioma}_{mitad}"
         if (DATOS / f"{grupo}.json").exists():
@@ -89,15 +99,16 @@ def peliculas():
         pagina = f"https://commons.wikimedia.org/w/index.php?title=TimedText:{q}.{idioma}.srt&action=raw"
         for intento in range(8):
             try:
-                srt = urllib.request.urlopen(urllib.request.Request(pagina, headers={"User-Agent": agente}), timeout=60).read().decode("utf-8-sig")
+                srt = urllib.request.urlopen(urllib.request.Request(pagina, headers={"User-Agent": AGENTE}), timeout=60).read().decode("utf-8-sig")
                 break
             except OSError as e:
                 print(titulo, e, flush=True)
                 time.sleep(20)
         else:
             continue
-        crudo = subprocess.run([get_ffmpeg_exe(), "-loglevel", "error", "-user_agent", agente, "-ss", str(minuto * 60), "-t", str(MINUTOS_DE_PELICULA * 60),
-                                "-i", video, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], stdout=subprocess.PIPE).stdout
+        # Entera y de una vez: si se piden trozos sueltos, Wikimedia corta la descarga.
+        crudo = subprocess.run([get_ffmpeg_exe(), "-loglevel", "error", "-ss", str(minuto * 60), "-t", str(MINUTOS_DE_PELICULA * 60),
+                                "-i", str(bajar(video, W / "descargas" / f"{grupo}.webm")), "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], stdout=subprocess.PIPE).stdout
         if len(crudo) < MINUTOS_DE_PELICULA * 60 * SR * 2 * .98:
             print(f"{titulo}: solo llegaron {len(crudo) / SR / 120:.1f} minutos; vuelve a intentarlo", flush=True)
             continue
@@ -135,7 +146,7 @@ def idiomas():
     from faster_whisper.audio import decode_audio
     for idioma, carpeta in IDIOMAS.items():
         base = f"https://huggingface.co/datasets/google/fleurs/resolve/main/data/{carpeta}"
-        abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "subtitle-asr-evaluation/1.0"}), timeout=120)
+        abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": AGENTE}), timeout=120)
         dichos = {c[1]: c[2] for c in (l.split("\t") for l in abrir(f"{base}/test.tsv").read().decode().splitlines())}
         clips = {}
         with tarfile.open(fileobj=abrir(f"{base}/audio/test.tar.gz"), mode="r|gz") as tar:   # basta con el principio del archivo
@@ -157,7 +168,7 @@ def nada():
     import csv, urllib.request
     from faster_whisper.audio import decode_audio
     base = "https://huggingface.co/datasets/udgamlabs/hush-bench/resolve/main"
-    abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "subtitle-asr-evaluation/1.0"}), timeout=120).read()
+    abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": AGENTE}), timeout=120).read()
     tabla = lambda n: list(csv.DictReader(io.StringIO(abrir(f"{base}/{n}.csv").decode())))
     dudosos, filas = {f["id"] for f in tabla("holdout")}, tabla("clips")
     for mitad, desde in (("a", 0), ("b", 1)):
@@ -210,16 +221,6 @@ def cohere(carpeta, desfase=0.0):
     return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
 
 
-def bajar(url, destino):
-    import subprocess
-    if not destino.exists():
-        destino.parent.mkdir(parents=True, exist_ok=True)
-        parte = destino.with_name(destino.name + ".parte")
-        subprocess.run(["curl", "-sSfL", "--retry", "5", "-C", "-", "-o", str(parte), url], check=True)
-        parte.replace(destino)
-    return destino
-
-
 def sin_ruido():
     """GTCRN, el quitarruidos más pequeño de sherpa-onnx (0,5 MB)."""
     import sherpa_onnx as so
@@ -233,7 +234,7 @@ def sin_ruido():
     return limpiar
 
 
-def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1)):
+def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1), modo="verbatim", solo=False):
     """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
     import cohere as c
     carpeta = MODELOS / modelo
@@ -244,7 +245,7 @@ def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1)):
 
     def oir(datos, idioma, voces):
         c.BUSCA, c.PAUSA = corte   # dónde parte el audio: en cuántos segundos busca una pausa, y de cuántas décimas
-        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, idioma, desfase, ritmos) for p in ps]
+        palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, None if solo else idioma, desfase, ritmos, modo) for p in ps]
         print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
         return palabras
     return oir
@@ -265,6 +266,8 @@ OYENTES = {
     "v1": lambda: cohere_propio(COHERE, 0.0, (1.0, .92, 1.08)), "v2": lambda: cohere_propio(COHERE, 18.0, (1.0, .92, 1.08)),
     # Cortando en la pausa de medio segundo más callada de los últimos 8, que rara vez cae dentro de una palabra.
     "e1": lambda: cohere_propio(COHERE, corte=(8, 5)), "e2": lambda: cohere_propio(COHERE, 18.0, corte=(8, 5)),
+    # Sin titubeos ni repeticiones; y sin decirle el idioma.
+    "l1": lambda: cohere_propio(COHERE, modo="clean"), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean"), "a1": lambda: cohere_propio(COHERE, solo=True),
     "u1": lambda: cohere_propio(COHERE, 0.0, (1.0, .84, .92, 1.08, 1.16)),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"),
 }
