@@ -70,7 +70,7 @@ PELICULAS = (
     ("The Letter (1929) by Jean de Limur.webm", "en", "a", 5), ("A Farewell to Arms (1932).webm", "en", "a", 10),
     ("The Lady Refuses (1931).webm", "en", "a", 5), ("The Most Dangerous Game (1932).webm", "en", "b", 3),
     ("Bride of the Monster (1955).webm", "en", "b", 5), ("Becky Sharp (1935).webm", "en", "b", 10),
-    ("All Quiet on the Western Front (1930, sound version).webm", "en", "b", 20), ("The Million Ryo Pot (1935).webm", "ja", "b", 10),
+    ("All Quiet on the Western Front (1930, sound version).webm", "en", "b", 20),
 )
 MINUTOS_DE_PELICULA = 20
 
@@ -149,6 +149,24 @@ def cohere(carpeta, desfase=0.0):
     return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
 
 
+def cohere_propio(carpeta, desfase=0.0):
+    """El del programa (cohere.py), entero o en 8 bits."""
+    import cohere as c
+    if not (carpeta / "model.safetensors").exists():
+        import shutil
+        entero = MODELOS / carpeta.name.removesuffix("-8")
+        shutil.copytree(entero, carpeta, ignore=shutil.ignore_patterns("*.safetensors"), dirs_exist_ok=True)
+        c.aligerar(entero / "model.safetensors", carpeta / "model.safetensors")
+    m = _abiertos.get(carpeta) or c.Cohere(carpeta)
+    _abiertos[carpeta] = m
+
+    def oir(datos, idioma, voces):
+        palabras = [p for _, ps in m.escuchar(datos, idioma, desfase) for p in ps]
+        print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        return palabras
+    return oir
+
+
 _abiertos = {}
 ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
 OYENTES = {
@@ -156,7 +174,9 @@ OYENTES = {
     "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
     "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
     "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
-    "n1": lambda: cohere(MODELOS / "cohere-nano"),
+    "k1": lambda: cohere_propio(MODELOS / "cohere-2.0"), "q1": lambda: cohere_propio(MODELOS / "cohere-2.0-8"),
+    "q2": lambda: cohere_propio(MODELOS / "cohere-2.0-8", 18.0),
+    "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio(MODELOS / "cohere-nano-8"),
 }
 
 
