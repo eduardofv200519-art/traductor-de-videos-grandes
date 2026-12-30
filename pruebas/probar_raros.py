@@ -51,7 +51,7 @@ def caso(nombre, grupo):
 @caso("sin audio ni subtítulos: lo dice", "a")
 def _(d): ff(*V, "-t", 2, d / "x.mp4"); espera(lambda: motor.analizar(d / "x.mp4"), "no tiene audio")
 @caso("archivo que no es video", "a")
-def _(d): (d / "x.mkv").write_bytes(os.urandom(50000)); espera(lambda: motor.analizar(d / "x.mkv"), "No pude abrir")
+def _(d): (d / "x.mkv").write_bytes(os.urandom(50000)); espera(lambda: motor.analizar(d / "x.mkv"), "No pude abrir", "no tiene audio")   # al azar, a veces parece un formato
 @caso("archivo vacío", "a")
 def _(d): (d / "x.mp4").write_bytes(b""); espera(lambda: motor.analizar(d / "x.mp4"), "No pude abrir")
 @caso("MP4 cortado a la mitad de la descarga", "a")

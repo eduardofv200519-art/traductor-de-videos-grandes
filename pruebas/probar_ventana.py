@@ -21,27 +21,37 @@ def gira(cond=lambda: False, s=30):
 def foto(n): 
     r.lift(); [r.update() or time.sleep(.05) for _ in range(5)]
     ImageGrab.grab(xdisplay="").save(cap / n)
-assert str(a.boton["state"]) == "disabled"
-a.cargar(str(video)); a.salida = salida; a.crear_video.set(True)
-a.empezar(); assert str(a.boton["state"]) == "disabled"
-gira(lambda: a.hilo is None and abiertos)
-foto("chat.png")
+def visible(): return [n for n, p in a.paneles.items() if p.grid_info()]
+def cabe():   # nada se sale por abajo
+    r.update_idletasks(); return r.winfo_reqheight() - a.pantalla.winfo_reqheight() + 110 <= r.winfo_height()
+assert str(a.boton["state"]) == "disabled" and visible() == ["vacio"]; gira(lambda: r.winfo_height() > 1); foto("vacio.png")
+a.cargar(str(video)); a.salida = salida; a.crear_video.set(True); assert visible() == ["video"] and "traducimos" in a.pantalla.texto
+gira(lambda: a.pantalla.imagen); assert 0 < a.pantalla.imagen.width() <= a.pantalla.winfo_width() and a.pantalla.imagen.height() <= a.pantalla.winfo_height(), "la imagen no cabe"
+a._ver_mas(); a.modo.set("api"); a.refrescar(); a._ver_detalles(); assert cabe(), "con todo abierto no cabe"; foto("todo.png"); a._ver_mas(); a._ver_detalles(); a.modo.set("chat"); a.refrescar()
+a.empezar(); assert str(a.boton["state"]) == "disabled" and visible() == ["trabajo"]
+gira(lambda: a.hilo is None); assert visible() == ["claude"] and not abiertos and "PARA CLAUDE" in a.subir["text"]   # no abre ventanas que nadie pidió
+a._copiar(); assert r.clipboard_get() == app.PEDIDO; foto("chat.png")
 f = next(salida.glob("*/PARA CLAUDE*.txt"))
 # elegir por error el archivo sin traducir
 app.filedialog.askopenfilenames = lambda **k: [str(f.with_name("resp.txt"))]
 todo = re.sub(r"(?m)^(\d+)\|(.*)$", r"\1|ES \2", f.read_text())
 # primero solo una línea: avisa de lo que falta, sin dar por terminado
 f.with_name("resp.txt").write_text("1|ES una")
-a.importar(); gira(lambda: a.hilo is None and faltaban); assert "Van 1 de" in faltaban[0] and not list(salida.glob("*.srt")) and not errores, (faltaban, errores)
-abiertos[:] = [1, 2]; f.with_name("resp.txt").write_text(todo)
-a.importar(); gira(lambda: a.hilo is None and len(abiertos) >= 3)
-assert not errores, errores
+a.importar(); gira(lambda: a.hilo is None and faltaban); assert "Van 1 de" in faltaban[0] and not list(salida.glob("*.srt")) and not errores and visible() == ["claude"], (faltaban, errores)
+f.with_name("resp.txt").write_text(todo)
+a.importar(); gira(lambda: a.hilo is None and visible() == ["final"]); gira(lambda: "ES " in a.pantalla.texto and a.pantalla.color == app.aspecto.LUZ)   # enseña una frase ya traducida
+assert not errores and "ESPAÑOL" in a.lista.get(), errores; foto("final.png")
+r.geometry("760x820"); gira(lambda: a.pantalla.winfo_width() == 760); t = time.time(); gira(lambda: time.time() - t > 1); assert "ES " in a.pantalla.texto   # al cambiar de tamaño no se pierde
+a._decir("Hola"); r.geometry("800x860"); t = time.time(); gira(lambda: time.time() - t > 5); assert a.pantalla.texto == "Hola" and a.pantalla.color == app.aspecto.SUBTITULO   # ni la frase tapa lo que dice el programa
 assert list(salida.glob("*ESPAÑOL.mkv")) and list(salida.glob("*.es.srt"))
-antes = len(abiertos); carpetas = len(list(salida.iterdir()))
+carpetas = len(list(salida.iterdir()))
 app.filedialog.asksaveasfilename = lambda **k: str(salida / k["initialfile"])
-assert str(a.boton_audio["state"]) == "normal"
-a.guardar_audio(); gira(lambda: a.hilo is None and len(abiertos) > antes)
+a._mostrar("audio"); assert str(a.boton_audio["state"]) == "normal"
+a.guardar_audio(); gira(lambda: a.hilo is None and visible() == ["final"]); assert a.final.get() == "Audio guardado"
 assert (salida / (video.stem + ".mp3")).stat().st_size > 1e5 and len(list(salida.iterdir())) == carpetas + 1 and not errores, errores
-a.modo.set("api"); a.refrescar(); foto("api.png")
+a._mostrar("video"); a.modo.set("api"); a.refrescar(); foto("api.png")
 a.cargar(__file__); assert errores and "como video" in errores[-1], errores
+# solo audio: sin imagen, pero sin fallar
+import subprocess; mp3 = salida / "canción.mp3"; subprocess.run([app.motor._ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine", "-t", "3", str(mp3)], check=True)
+a.cargar(str(mp3)); assert visible() == ["video"]; gira(lambda: a.pantalla.imagen is None); assert a.boton["text"] == "Empezar"
 r.destroy(); print("VENTANA BIEN")

@@ -116,18 +116,18 @@ def explicar(e: OSError, archivo: str = "") -> str:
     cual = archivo or (Path(e.filename).name if isinstance(e.filename, (str, bytes)) and e.filename else "")
     cual = f" «{cual}»" if cual else ""
     if e.errno in (errno.ENOSPC, errno.EDQUOT):
-        return "Se llenó el disco. Libera espacio o elige otra carpeta en «Guardar en...». Lo avanzado está guardado."
+        return "Se llenó el disco. Libera espacio o elige otra carpeta en «Guardar en». Lo avanzado está guardado."
     if e.errno == errno.EFBIG:
-        return "Ese disco no admite archivos de más de 4 GB (formato FAT32). Elige otra carpeta en «Guardar en...»."
+        return "Ese disco no admite archivos de más de 4 GB (formato FAT32). Elige otra carpeta en «Guardar en»."
     if e.errno == errno.EROFS:
         return ("Ese disco es de solo lectura (en Mac pasa con los discos de Windows, NTFS). "
-                "Elige otra carpeta en «Guardar en...».")
+                "Elige otra carpeta en «Guardar en».")
     if e.errno in (errno.EACCES, errno.EPERM):
         ayuda = (" En Ajustes del Sistema > Privacidad y seguridad > Archivos y carpetas, permite a Terminal usar esa "
                  "carpeta o disco, y vuelve a abrir el programa.") if sys.platform == "darwin" else ""
         return f"No tengo permiso para usar{cual or ' ese archivo'}.{ayuda}"
     if e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.ESTALE):
-        return "Se perdió la conexión con el disco. Vuelve a conectarlo y pulsa Empezar: sigue donde quedó."
+        return "Se perdió la conexión con el disco. Vuelve a conectarlo y prueba otra vez: sigue donde quedó."
     if e.errno == errno.ENOENT:
         return f"No encuentro{cual or ' el archivo'}. ¿Se movió, cambió de nombre o se desconectó el disco?"
     return f"El sistema dio un error con{cual or ' un archivo'}: {e.strerror or e}"
@@ -291,6 +291,18 @@ def _correr_ffmpeg(args: list[str], duracion: float, progreso, cancelar) -> floa
             errores.seek(0)
             raise ErrorUsuario(_explicar_ffmpeg(errores.read().decode("utf-8", "replace").strip() or f"se cerró solo (código {codigo})"))
         return hecho
+
+
+def fotograma(video: Video, segundo: float, ancho: int, alto: int) -> bytes:
+    """Una imagen del video, en PNG, que cabe en ese tamaño; vacío si no se puede. Es un adorno: nunca da error."""
+    orden = [_ffmpeg(), "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-ss", f"{max(segundo, 0):.2f}", "-i", str(video.ruta),
+             "-map", "0:V:0", "-frames:v", "1", "-vf", f"scale=trunc(iw*sar):ih,setsar=1,scale={ancho}:{alto}:force_original_aspect_ratio=decrease",
+             "-f", "image2pipe", "-c:v", "png", "-"]
+    try:
+        return subprocess.run(orden, stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
+                              creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b""
 
 
 def _asegurar_duracion(video: Video, avisar, cancelar) -> None:
@@ -885,7 +897,7 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                 if idiomas:
                     nombre = lambda i: IDIOMAS.get(i, i)
                     estado["idioma"] = idiomas[0][0]
-                    avisar(f"Idioma detectado: {nombre(idiomas[0][0])}. Si no es correcto, pausa y elígelo arriba.")
+                    avisar(f"Idioma detectado: {nombre(idiomas[0][0])}. Si no es correcto, pausa y cámbialo en «Más opciones».")
                     if len(idiomas) > 1 and idiomas[1][1] > 0.25:
                         avisar(f"OJO: parece que también se habla {nombre(idiomas[1][0])}. Esas partes pueden salir mal.")
             progreso(pos / max(total, 1))
@@ -906,6 +918,7 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                             if cancelar.is_set():
                                 raise Cancelado
                             progreso((pos + (vuelta * len(datos) + s.end * sr) / vueltas) / total)
+                            proy.mostrar(pos / sr + s.start, s.text.strip())
                             if s.words and not _es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces,
                                                            "vad_filter" in ESCUCHAS[vuelta], repetibles):
                                 escuchas[-1] += [Palabra(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words]
@@ -1023,6 +1036,7 @@ class Proyecto:
             self.carpeta.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise ErrorUsuario(f"No puedo guardar en «{self.salida}». {explicar(e)}") from e
+        self.mostrar = lambda segundo, texto: None   # la ventana lo cambia para enseñar por dónde va: momento y frase
         # Cada combinación de ajustes guarda su propio avance: cambiar uno nunca borra lo hecho con otro.
         self.ajustes = {"tipo": origen.tipo, "indice": origen.indice, "variante": variante, "notas": self.notas,
                         **({"modelo": modelo, "idioma": idioma} if origen.tipo == "audio" else {})}
@@ -1095,7 +1109,7 @@ class Proyecto:
             avisar(f"El texto original ya estaba listo ({len(self.lineas)} líneas).")
             if self.origen.tipo == "audio" and self.estado.get("version", 1) < VERSION_ESCUCHA:
                 avisar("Se escuchó con una versión anterior del programa, que fallaba más. Para escucharlo otra vez, "
-                       "marca «Empezar de cero».")
+                       "marca «Empezar de cero» en «Más opciones».")
             self._quiza_en_espanol(avisar)
             return
         _asegurar_duracion(self.video, avisar, cancelar)
@@ -1108,12 +1122,12 @@ class Proyecto:
             self.estado["idioma"] = self.origen.idioma
             if self.video.duracion > 1200 and len(self.lineas) < self.video.duracion / 60:
                 avisar(f"OJO: estos subtítulos solo traen {len(self.lineas)} líneas; quizá son solo los letreros. "
-                       "Si faltan diálogos, elige «Escuchar el audio» en «De dónde sacar el texto».")
+                       "Si faltan diálogos, abre «Más opciones» y elige «Escuchar el audio».")
         else:
             _transcribir(self, self.origen, self.modelo, avisar, progreso, cancelar)
             escribir_srt(self.lineas, self.carpeta / "original.srt")
         if not self.lineas:
-            raise ErrorUsuario("No encontré diálogos en esa pista. Prueba con otra en «De dónde sacar el texto».")
+            raise ErrorUsuario("No encontré diálogos en esa pista. Abre «Más opciones» y prueba con otra.")
         self.estado["texto_listo"] = True
         self.guardar()
         avisar(f"Texto original listo: {len(self.lineas)} líneas.")
@@ -1145,6 +1159,9 @@ class Proyecto:
             self.traduccion.update(resultado)
             self.guardar()
             progreso(len(self.traduccion) / len(self.lineas))
+            if resultado:
+                ultima = max(resultado)
+                self.mostrar(next(l.inicio for l in grupo if l.id == ultima), resultado[ultima])
             if not faltan:
                 return
             if len(grupo) == 1:
@@ -1170,15 +1187,15 @@ class Proyecto:
         except anthropic.PermissionDeniedError as e:
             raise ErrorUsuario(f"Esa clave no tiene permiso para usar este modelo.\n({e.message})") from e
         except anthropic.RateLimitError as e:
-            raise ErrorUsuario("Llegaste al límite de uso de tu cuenta. Espera un rato y pulsa Empezar: "
+            raise ErrorUsuario("Llegaste al límite de uso de tu cuenta. Espera un rato y prueba otra vez: "
                                "sigue donde quedó.") from e
         except anthropic.APIStatusError as e:
             if "credit balance" in str(e.message):
-                raise ErrorUsuario("Tu cuenta de la API no tiene saldo. Cárgalo en platform.claude.com, en Billing, y pulsa "
-                                   "Empezar: sigue donde quedó.") from e
+                raise ErrorUsuario("Tu cuenta de la API no tiene saldo. Cárgalo en platform.claude.com, en Billing, y prueba "
+                                   "otra vez: sigue donde quedó.") from e
             raise ErrorUsuario(f"Claude respondió con un error. Lo ya traducido está guardado.\n({e.message})") from e
         except anthropic.APIConnectionError as e:
-            raise ErrorUsuario("Se cortó la conexión con Claude. Pulsa Empezar y sigue donde quedó.") from e
+            raise ErrorUsuario("Se cortó la conexión con Claude. Prueba otra vez: sigue donde quedó.") from e
         except TypeError as e:
             if "authentication" not in str(e):
                 raise
@@ -1331,7 +1348,7 @@ class Proyecto:
         finales = [Linea(l.id, l.inicio, l.fin, self.traduccion.get(l.id, l.texto)) for l in self.lineas
                    if not _NADA.fullmatch(self.traduccion.get(l.id, ""))]
         if not finales:
-            raise ErrorUsuario("La traducción no dejó ninguna línea con diálogo. Marca «Empezar de cero» y vuelve a intentarlo.")
+            raise ErrorUsuario("La traducción no dejó ninguna línea con diálogo. Marca «Empezar de cero» en «Más opciones» y vuelve a intentarlo.")
         if self.origen.tipo == "audio":
             finales = _ajustar_tiempos(finales)
         original = {l.id: _limpia(l.texto) for l in self.lineas}
@@ -1378,6 +1395,7 @@ class Proyecto:
                 muestras = (np.clip(np.asarray(audio.samples), -1, 1) * 32767).astype("<i2")
                 if not len(muestras):
                     continue
+                self.mostrar(l.inicio, l.texto)
                 _silencio(w, inicio - pos)
                 w.writeframes(muestras.tobytes())
                 pos = inicio + len(muestras)

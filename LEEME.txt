@@ -18,17 +18,18 @@ CÓMO ABRIRLO
   Necesitas unos 5 GB libres.
 
 CÓMO USARLO
-  1. "Elegir video..." y luego "Empezar".
+  1. "Elegir un video" y luego "Empezar".
+     La pantalla de arriba te habla con subtítulos: en amarillo, lo que dice el
+     programa; en blanco, lo que va oyendo en tu película.
      - Si el video ya trae subtítulos en otro idioma, los usa (minutos).
      - Si no, escucha el audio. En un Mac con chip Apple o una PC con tarjeta
        NVIDIA escucha tres veces y se queda con lo que diga la mayoría: una
        película de 2 horas tarda unos 20 minutos en un M6. En las demás escucha
        una vez y puede tardar horas. La barra dice cuánto falta.
   2. La traducción, a elegir:
-     - Mi chat de Claude: el programa te crea archivos "PARA CLAUDE". Súbelos a
-       tu chat, pide que los traduzca, descarga la respuesta y pulsa
-       "Ya tengo la respuesta de Claude...". Si son varios archivos, márcalos
-       todos a la vez; también vale el .zip en el que vengan juntos.
+     - Mi chat de Claude: el programa te crea archivos "PARA CLAUDE" y te guía
+       en tres pasos para subirlos a tu chat y traer la respuesta. Si son varios
+       archivos, márcalos todos a la vez; también vale el .zip en el que vengan.
      - Clave de la API: lo hace todo solo. La clave se crea en
        https://platform.claude.com y se paga aparte de tu plan de Claude.
        El programa no guarda la clave: se pide cada vez que lo abres.
@@ -36,13 +37,14 @@ CÓMO USARLO
 PAUSAR, CERRAR Y SEGUIR OTRO DÍA
   Puedes pausar, cerrar el programa o apagar la computadora: al elegir otra vez
   el mismo video, recupera el trabajo y los ajustes, y sigue donde quedó.
-  Para olvidarlo y volver a escuchar, marca "Empezar de cero".
+  Para olvidarlo y volver a escuchar, abre "Más opciones" y marca "Empezar de
+  cero".
 
 PARA QUE SALGA MÁS PRECISO
   - Escribe los nombres de los personajes ANTES de empezar. Por ejemplo:
     "Rick, Ilsa (mujer), capitán Renault".
-  - Si sabes el idioma del video, elígelo en vez de "Detectar solo".
-  - Deja la calidad en "Precisa". "Rápida" comete más errores.
+  - En "Más opciones", elige el idioma del video si lo sabes, y deja la calidad
+    en "Precisa": "Rápida" comete más errores.
 
 QUÉ OBTIENES
   - "pelicula.es.srt": subtítulos. VLC los carga solos si están junto al video.
@@ -52,8 +54,8 @@ QUÉ OBTIENES
   - La carpeta "pelicula - traduccion" guarda el avance. Bórrala al terminar.
 
 GUARDAR SOLO EL AUDIO
-  Elige el video y, en "Guardar solo el audio", escoge la pista y el formato
-  (MP3, M4A o WAV) y pulsa "Guardar audio...". No hace falta traducir nada.
+  Elige el video, pulsa "Guardar solo el audio...", escoge la pista y el formato
+  (MP3, M4A o WAV) y guárdalo. No hace falta traducir nada.
   Para guardar la voz en español, abre antes el video "- ESPAÑOL.mkv" que creó
   el programa y elige la pista "Narración en español".
 
@@ -63,4 +65,4 @@ SI ALGO FALLA
   Lleva los nombres de los videos y los pasos, no tu clave ni los diálogos.
 
 No funciona con películas protegidas (Netflix, Prime, Blu-ray sin copiar...).
-Para desinstalarlo, borra la carpeta del programa.
+Para desinstalarlo, borra la carpeta del programa: todo lo suyo está dentro.

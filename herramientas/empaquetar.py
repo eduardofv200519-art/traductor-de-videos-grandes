@@ -4,7 +4,8 @@ import zipfile
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
-ARCHIVOS = ("Iniciar en Windows.bat", "Iniciar en Mac o Linux.command", "LEEME.txt", "app.py", "motor.py", "requirements.txt")
+ARCHIVOS = ("Iniciar en Windows.bat", "Iniciar en Mac o Linux.command", "LEEME.txt", "app.py", "aspecto.py", "motor.py",
+            "requirements.txt")
 
 destino = Path(sys.argv[1]).resolve() / "Traductor de videos.zip"
 temporal = destino.with_suffix(".tmp")
