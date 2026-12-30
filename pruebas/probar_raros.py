@@ -166,6 +166,71 @@ def _(d):
 def _(d):
     srt(d / "s.srt"); ff(*V, "-i", d / "s.srt", "-t", 4, "-map", 0, "-map", 1, d / "x.mkv"); v = motor.analizar(d / "x.mkv"); p = proyecto(v, d); p.obtener_texto(*canal()); (p.carpeta / "avance.json").write_text('{"huella": [1, 2'); (p.carpeta / "avance zzz.json").write_text("[1,2]"); (p.carpeta / "avance yyy.json").write_text('{"video": null}')
     assert len(proyecto(v, d).lineas) == 3; p.archivo.write_text(p.archivo.read_text()[:-50]); assert not proyecto(v, d).lineas and motor.trabajos_previos(v, d) == []
+def frase(t, ini): return [motor.Palabra(ini + i * .4, ini + i * .4 + .3, " " + w, .9) for i, w in enumerate(t.split())]
+def oido_falso(d, monkey):
+    """Un video de 12 minutos (dos trozos) y un oído de mentira que falla donde diga «monkey»."""
+    class Falso:
+        def __init__(s, modelo, pistas, avisar, solo_procesador=False): s.cohere, s.en_grafica = not solo_procesador, not solo_procesador
+        def idioma_de(s, *a): return [("en", 1.0)]
+        def sumar_cohere(s, *a): pass
+        def soltar_cohere(s): s.cohere = False
+        def maneras(s): return motor.CON_COHERE if s.cohere else (0, 1, 2) if s.en_grafica else (0,)
+        def escuchar(s, datos, idioma, manera, voces):
+            monkey(s, manera)
+            for t in range(0, len(datos) // 16000 - 5, 60): yield t + 5.0, frase("Where is the car? I left it outside.", t + 1)
+    ff(*V, "-f", "lavfi", "-i", "sine", "-t", 720, "-c:v", "libx264", "-preset", "ultrafast", d / "x.mkv"); v = motor.analizar(d / "x.mkv"); p = proyecto(v, d); avisos.clear()
+    guardado = motor.Oido, motor._modelo_whisper; motor.Oido, motor._modelo_whisper = Falso, lambda *a: ""
+    try: p.obtener_texto(*canal())
+    finally: motor.Oido, motor._modelo_whisper = guardado
+    t = [l.texto for l in p.lineas]; assert len(t) >= 24 and t == ["Where is the car?", "I left it outside."] * (len(t) // 2) and all(a.inicio < b.inicio for a, b in zip(p.lineas, p.lineas[1:])), t
+    assert not list(p.carpeta.glob("*.wav")); return [a for a in avisos if "OJO" in a or "procesador" in a]
+@caso("recién instalado: sabe dónde guardar los modelos sin haber cargado nada más", "e")
+def _(d):
+    listo = d / "thewhisper-large-v3-turbo"; listo.mkdir()
+    r = subprocess.run([sys.executable, "-c", "import motor; print(motor._modelo_whisper('large-v3-turbo', print, print, None))"],
+                       cwd=Path(motor.__file__).parent, env={**os.environ, "HF_HOME": str(d)}, capture_output=True, text=True)
+    assert r.stdout.strip() == str(listo), r.stderr[-400:]
+@caso("borra del todo el modelo que ya no hace falta, y no toca los demás", "e")
+def _(d):
+    import huggingface_hub.constants as hf
+    from huggingface_hub.utils._shared_blobs import publish_blob_to_shared_store
+    hub, grandes = d / "hub", []
+    for n, repo in enumerate(("uno/viejo", "otro/nuevo")):   # como los guarda huggingface_hub: el archivo grande, en una carpeta común
+        suya, version, huella = hub / f"models--{repo.replace('/', '--')}", str(n) * 40, "ab"[n] * 64
+        for c in ("blobs", "refs", f"snapshots/{version}"): (suya / c).mkdir(parents=True)
+        (suya / "blobs" / huella).write_bytes(b"x" * 1000), (suya / "refs/main").write_text(version), (suya / f"snapshots/{version}/model.bin").symlink_to(f"../../blobs/{huella}")
+        assert publish_blob_to_shared_store(blob_path=str(suya / "blobs" / huella), xet_hash=huella, cache_dir=hub, expected_size=1000)
+        grandes.append(hub / "blobs" / huella[:2] / huella)
+    assert all(g.is_file() for g in grandes)
+    antes, hf.HF_HUB_CACHE = hf.HF_HUB_CACHE, str(hub)
+    try: motor._borrar_modelo("uno/viejo"), motor._borrar_modelo("no/existe")
+    finally: hf.HF_HUB_CACHE = antes
+    assert not grandes[0].exists() and not (hub / "models--uno--viejo").exists() and (hub / "models--otro--nuevo/snapshots" / ("1" * 40) / "model.bin").stat().st_size == 1000
+@caso("el segundo modelo falla en el segundo trozo: repite ese trozo con el otro", "e")
+def _(d):
+    veces = []
+    def falla(s, manera):
+        veces.append(manera)
+        if len(veces) == len(motor.CON_COHERE) + 2: raise IndexError("fuera de la lista")   # la segunda escucha del segundo trozo, y un fallo cualquiera
+    a = oido_falso(d, falla); assert len(a) == 1 and "sigo solo con el otro" in a[0] and veces == [*motor.CON_COHERE, *motor.CON_COHERE[:2], 0, 1, 2], (a, veces)
+@caso("también falla la gráfica: termina con el procesador", "e")
+def _(d):
+    def falla(s, manera):
+        if s.en_grafica: raise RuntimeError("Metal")
+    a = oido_falso(d, falla); assert len(a) == 2 and "procesador" in a[1], a
+@caso("lector de Cohere: ventanas, velocidad y reparto de las letras", "e")
+def _(d):
+    import cohere
+    x = .1 * np.random.default_rng(1).standard_normal(16000 * 100).astype(np.float32); x[16000 * 32:16000 * 33] = 0; x[16000 * 60:16000 * 61] = 0
+    for desfase in (0.0, 18.0):
+        c = cohere.cortes(x, desfase); assert c[0][0] == 0 and c[-1][1] == len(x) and all(a[1] == b[0] for a, b in zip(c, c[1:])) and all(b - a <= 35 * 16000 for a, b in c), c
+    assert 32 < cohere.cortes(x)[0][1] / 16000 < 33 and cohere.cortes(x[:0]) == [] and cohere.cortes(x[:100]) == [(0, 100)]
+    junta = lambda t: " ".join(p for p, _ in cohere._sin_bucles([(w, .9) for w in t.split()]))
+    assert junta("well Hey, " + "hey! " * 153 + "you there") == "well Hey, hey! you there" and junta("I know. " * 9 + "yes") == "I know. I know. yes" and junta("no no no no, he said no no no") == "no no no no, he said no no no" and junta("") == ""
+    t = np.arange(16000) / 16000; y = cohere._a_ritmo(np.sin(2 * np.pi * 440 * t).astype(np.float32), 1.1); assert len(y) == 14545 and abs(np.abs(np.fft.rfft(y)).argmax() * 16000 / len(y) - 484) < 2 and abs(y.std() - .707) < .01
+    puntos = np.full((12, 4), -9.0); puntos[:, 0] = 0
+    for paso, letra in ((2, 1), (3, 1), (6, 2), (9, 2)): puntos[paso, [0, letra]] = -9, 0
+    assert cohere._repartir(puntos, [1, 2, 2], 0) == [(2, 4, 12), (6, 7, 12), (9, 10, 12)] and cohere._repartir(puntos[:1], [1, 2, 3], 0) == []
 
 if __name__ == "__main__":
     for nombre, grupo, f in casos:

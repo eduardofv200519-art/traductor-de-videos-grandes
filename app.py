@@ -17,8 +17,8 @@ import aspecto
 import motor
 
 MODELOS_ESCUCHA = {
-    "Precisa (recomendada, descarga 1.6 GB)": "large-v3-turbo",
-    "Precisa, modelo grande: más lenta, útil si la otra falla (3 GB)": "large-v3",
+    f"Precisa (recomendada, descarga {6 if motor._chip_apple() else 3} GB)": "large-v3-turbo",
+    f"Precisa, otro modelo: más lenta, útil si la otra falla ({6 if motor._chip_apple() else 3} GB)": "large-v3",
     "Rápida, para computadoras modestas (descarga 0.5 GB)": "small",
 }
 MODELOS_CLAUDE = {"Claude Opus 5.6 (mejor)": "claude-opus-5-6", "Claude Sonnet 5.6 (mitad de precio)": "claude-sonnet-5-6"}
