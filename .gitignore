@@ -1,0 +1,19 @@
+# Lo que el programa descarga o crea al usarse
+runtime/
+__pycache__/
+*.pyc
+*- traduccion/
+*.es.srt
+
+# Videos y audios de prueba
+*.mkv
+*.mp4
+*.wav
+*.mp3
+*.m4a
+
+# Claves y archivos del sistema
+.env
+.env.*
+.DS_Store
+Thumbs.db
