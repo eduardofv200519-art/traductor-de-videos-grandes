@@ -28,7 +28,7 @@ def medir(tarea):
     texto, idioma = banco.referencia(grupo)
     ref, salidas = banco.normalizar(texto, idioma), {}
     for partes in zip(*(banco.leidas(n, grupo) for n in combo)):
-        escuchas = [[motor.Palabra(*p) for p in parte["palabras"]] for parte in partes]
+        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
         red = motor._alinear(escuchas) if len(escuchas) > 1 else [[p] for p in escuchas[0]]
         for nada in (.3, .5, .7, .9) if banco.fiables(combo) and len(escuchas) > 1 else (.5,):
             motor.NADA = nada

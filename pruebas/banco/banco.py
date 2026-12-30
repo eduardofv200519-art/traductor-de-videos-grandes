@@ -381,7 +381,7 @@ def combinar(nombres, grupo):
     """El texto que sale de la votación del programa entre esos oyentes."""
     texto = []
     for partes in zip(*(leidas(n, grupo) for n in nombres)):
-        escuchas = [[motor.Palabra(*p) for p in parte["palabras"]] for parte in partes]
+        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
         if len(escuchas) == 1:
             texto += [p.word for p in escuchas[0]]
         else:
