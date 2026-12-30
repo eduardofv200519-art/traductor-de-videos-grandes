@@ -918,10 +918,10 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                             if cancelar.is_set():
                                 raise Cancelado
                             progreso((pos + (vuelta * len(datos) + s.end * sr) / vueltas) / total)
-                            proy.mostrar(pos / sr + s.start, s.text.strip())
                             if s.words and not _es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces,
                                                            "vad_filter" in ESCUCHAS[vuelta], repetibles):
                                 escuchas[-1] += [Palabra(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words]
+                                proy.mostrar(pos / sr + s.words[0].start, s.text.strip())
                 except RuntimeError as e:
                     if not oido.en_grafica:
                         raise
