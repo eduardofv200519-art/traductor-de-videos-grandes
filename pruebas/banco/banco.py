@@ -248,9 +248,13 @@ def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(8, 5), modo
     def oir(datos, idioma, voces):
         c.BUSCA, c.PAUSA = corte   # dónde parte el audio: en cuántos segundos busca una pausa, y de cuántas décimas
         palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, None if solo else idioma, desfase, ritmo, modo) for p in ps]
-        print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        print(memoria(m.mx), flush=True)
         return palabras
     return oir
+
+
+def memoria(mx) -> str:
+    return f"   memoria: {mx.get_active_memory() / 1e9:.2f} GB en uso, {mx.get_cache_memory() / 1e9:.2f} GB reservados, máximo {mx.get_peak_memory() / 1e9:.2f} GB"
 
 
 def qwen(repo, desfase=0.0, ventana=35, nombres=None):
@@ -264,6 +268,7 @@ def qwen(repo, desfase=0.0, ventana=35, nombres=None):
     for f in ("config.json", "generation_config.json", "chat_template.json", "merges.txt", "vocab.json", "tokenizer_config.json", "preprocessor_config.json",
               "model.safetensors.index.json", "model.safetensors"):
         bajar(f"https://huggingface.co/mlx-community/{repo}/resolve/main/{f}", carpeta / f)
+    mx.set_cache_limit(1 << 30)
     m = _abiertos.get(carpeta) or load(str(carpeta))._model
     _abiertos[carpeta], fichas, finales = m, m._tokenizer, m._eos_token_ids()
 
@@ -295,7 +300,7 @@ def qwen(repo, desfase=0.0, ventana=35, nombres=None):
                 for w in re.finditer(r"\S+", texto):
                     palabras.append((" " + w.group(), min((s for (_, s), i, f in zip(suyas, [0] + largos, largos) if f > w.start() and i < w.end()), default=0.5)))
                 salida += [(a / SR, b / SR, p, s) for p, s in c._sin_bucles(palabras)]
-        print(f"   memoria: {mx.get_active_memory() / 1e9:.2f} GB, máximo {mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        print(memoria(mx), flush=True)
         return salida
     return oir
 
@@ -311,7 +316,7 @@ def qwen_propio(repo, desfase=0.0, ventana=35):
 
     def oir(datos, idioma, voces):
         salida = [(a, b, p, s) for a, b, ps in m.escuchar(datos, idioma, desfase, os.environ.get("NOTAS", ""), ventana) for p, s in ps]
-        print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        print(memoria(m.mx), flush=True)
         return salida
     return oir
 

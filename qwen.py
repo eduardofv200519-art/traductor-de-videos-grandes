@@ -26,7 +26,8 @@ class Qwen:
         from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers
         carpeta = Path(carpeta)
         mx.set_cache_limit(1 << 30)
-        c = json.loads((carpeta / "config.json").read_text("utf-8"))["thinker_config"]
+        c = json.loads((carpeta / "config.json").read_text("utf-8"))
+        c = c.get("thinker_config", c)
         self.mx, self.co, self.de = mx, c["audio_config"], c["text_config"]
         self.ver = FeatureExtractor(feature_size=self.co["num_mel_bins"])
         self.fichas = Tokenizer(models.BPE.from_file(str(carpeta / "vocab.json"), str(carpeta / "merges.txt")))
@@ -109,8 +110,8 @@ class Qwen:
             c = f"model.layers.{n}"
             x = x + self._atencion(f"{c}.self_attn", self._norma(f"{c}.input_layernorm", x), self.de["num_attention_heads"], "o_proj", cache)
             y = self._norma(f"{c}.post_attention_layernorm", x)
-            y = self._lineal(f"{c}.mlp.gate_proj", y)
-            x = x + self._lineal(f"{c}.mlp.down_proj", y * self.mx.sigmoid(y) * self._lineal(f"{c}.mlp.up_proj", self._norma(f"{c}.post_attention_layernorm", x)))
+            puerta = self._lineal(f"{c}.mlp.gate_proj", y)
+            x = x + self._lineal(f"{c}.mlp.down_proj", puerta * self.mx.sigmoid(puerta) * self._lineal(f"{c}.mlp.up_proj", y))
         return self._lineal("model.embed_tokens", self._norma("model.norm", x[:, -1]))
 
     # --- escuchar
