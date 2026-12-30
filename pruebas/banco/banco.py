@@ -1,5 +1,5 @@
 """Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
-Uso: banco.py CARPETA datos | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
+Uso: banco.py CARPETA datos | peliculas | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
 import io, json, os, platform, re, sys, time, wave
 from itertools import groupby
 from pathlib import Path
@@ -62,6 +62,49 @@ def preparar():
     filas = leer(D / "meanwhile.parquet")
     for mitad, suyas in (("a", filas[::2]), ("b", filas[1::2])):
         guardar(f"tv_en_{mitad}", [y for f in suyas for y in (audio(f), np.zeros(SR, np.float32))], "\n".join(f["text"] for f in suyas))
+
+
+# Películas antiguas de dominio público con subtítulos puestos por personas en Wikimedia Commons: sonido de los años treinta,
+# con soplido, golpes de aguja y diálogos mezclados con música. Título, idioma, mitad y minuto en que se empieza.
+PELICULAS = (
+    ("The Letter (1929) by Jean de Limur.webm", "en", "a", 5), ("A Farewell to Arms (1932).webm", "en", "a", 10),
+    ("The Lady Refuses (1931).webm", "en", "a", 5), ("The Most Dangerous Game (1932).webm", "en", "b", 3),
+    ("Bride of the Monster (1955).webm", "en", "b", 5), ("Becky Sharp (1935).webm", "en", "b", 10),
+    ("All Quiet on the Western Front (1930, sound version).webm", "en", "b", 20), ("The Million Ryo Pot (1935).webm", "ja", "b", 10),
+)
+MINUTOS_DE_PELICULA = 20
+
+
+def peliculas():
+    import hashlib, subprocess, urllib.parse, urllib.request
+    from imageio_ffmpeg import get_ffmpeg_exe
+    agente = "subtitle-asr-evaluation/1.0"
+    for titulo, idioma, mitad, minuto in PELICULAS:
+        grupo = f"peli-{re.sub(r'[^a-z0-9]+', '-', titulo.lower())[:24].strip('-')}_{idioma}_{mitad}"
+        if (DATOS / f"{grupo}.json").exists():
+            continue
+        nombre = titulo.replace(" ", "_")
+        h, q = hashlib.md5(nombre.encode()).hexdigest(), urllib.parse.quote(nombre)
+        video = f"https://upload.wikimedia.org/wikipedia/commons/transcoded/{h[0]}/{h[:2]}/{q}/{q}.240p.vp9.webm"
+        pagina = f"https://commons.wikimedia.org/w/index.php?title=TimedText:{q}.{idioma}.srt&action=raw"
+        for intento in range(8):
+            try:
+                srt = urllib.request.urlopen(urllib.request.Request(pagina, headers={"User-Agent": agente}), timeout=60).read().decode("utf-8-sig")
+                break
+            except OSError as e:
+                print(titulo, e, flush=True)
+                time.sleep(20)
+        else:
+            continue
+        crudo = subprocess.run([get_ffmpeg_exe(), "-loglevel", "error", "-user_agent", agente, "-ss", str(minuto * 60), "-t", str(MINUTOS_DE_PELICULA * 60),
+                                "-i", video, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], stdout=subprocess.PIPE).stdout
+        dichas = []
+        for ini, fin, texto in re.findall(r"(\d+:\d+:\d+[,.]\d+) *--> *(\d+:\d+:\d+[,.]\d+)[^\n]*\n(.*?)(?=\n\s*\n|\Z)", srt.replace("\r", ""), re.S):
+            medio = sum(sum(float(x) * k for x, k in zip(t.replace(",", ".").split(":"), (3600, 60, 1))) for t in (ini, fin)) / 2 - minuto * 60
+            texto = re.sub(r"<[^>]+>|\{[^}]+\}|\([^)]*\)|\[[^\]]*\]|^\s*-|^[A-Z][A-Z .']+:", " ", texto, flags=re.M)
+            if 0 <= medio < MINUTOS_DE_PELICULA * 60 and "♪" not in texto and "#" not in texto:
+                dichas.append(" ".join(texto.split()))
+        guardar(grupo, [np.frombuffer(crudo, "<i2").astype(np.float32) / 32768], "\n".join(dichas), idioma)
 
 
 # ----------------------------------------------------------- los oyentes
@@ -210,6 +253,8 @@ if __name__ == "__main__":
     paso = sys.argv[2]
     if paso == "datos":
         preparar()
+    elif paso == "peliculas":
+        peliculas()
     elif paso == "escuchar":
         escuchar(sys.argv[3].split(","), sys.argv[4:])
     else:
