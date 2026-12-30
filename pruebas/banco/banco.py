@@ -1,5 +1,5 @@
 """Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
-Uso: banco.py CARPETA datos | peliculas | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
+Uso: banco.py CARPETA datos | peliculas | idiomas | nada | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
 import io, json, os, platform, re, sys, time, wave
 from itertools import groupby
 from pathlib import Path
@@ -108,6 +108,64 @@ def peliculas():
             if 0 <= medio < MINUTOS_DE_PELICULA * 60 and "♪" not in texto and "#" not in texto:
                 dichas.append(" ".join(texto.split()))
         guardar(grupo, [np.frombuffer(crudo, "<i2").astype(np.float32) / 32768], "\n".join(dichas), idioma)
+
+
+# Frases leídas en otros idiomas (FLEURS, de Google, CC BY 4.0): tal cual, y estropeadas como una grabación mala.
+# Los cuatro últimos no los sabe Cohere.
+IDIOMAS = {"fr": "fr_fr", "de": "de_de", "it": "it_it", "pt": "pt_br", "ja": "ja_jp", "ko": "ko_kr", "zh": "cmn_hans_cn", "ar": "ar_eg",
+           "ru": "ru_ru", "hi": "hi_in", "tr": "tr_tr", "sv": "sv_se"}
+FRASES = 15
+
+
+def estropear(x, azar):
+    """Una sala con eco, soplido a 3-10 dB, sin graves ni agudos, y saturada."""
+    cola = azar.standard_normal(int(SR * .9)) * np.exp(-6.9 * np.arange(int(SR * .9)) / SR / azar.uniform(.5, 1.0))
+    cola[0] = np.sqrt((cola[1:] ** 2).sum())   # tan fuerte la voz directa como toda la que rebota
+    n = len(x) + len(cola)
+    y = np.fft.irfft(np.fft.rfft(x, n) * np.fft.rfft(cola, n), n)[:len(x)]
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    soplido = np.fft.irfft(np.fft.rfft(azar.standard_normal(len(x))) / np.sqrt(np.maximum(f, 50)), len(x))
+    y = y / y.std() + soplido / soplido.std() * 10 ** (-azar.uniform(3, 10) / 20)
+    y = np.fft.irfft(np.fft.rfft(y) * ((f > 250) & (f < 3600)), len(x))
+    return (.25 * np.tanh(1.5 * y / y.std())).astype(np.float32)
+
+
+def idiomas():
+    import tarfile, urllib.request
+    from faster_whisper.audio import decode_audio
+    for idioma, carpeta in IDIOMAS.items():
+        base = f"https://huggingface.co/datasets/google/fleurs/resolve/main/data/{carpeta}"
+        abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "subtitle-asr-evaluation/1.0"}), timeout=120)
+        dichos = {c[1]: c[2] for c in (l.split("\t") for l in abrir(f"{base}/test.tsv").read().decode().splitlines())}
+        clips = {}
+        with tarfile.open(fileobj=abrir(f"{base}/audio/test.tar.gz"), mode="r|gz") as tar:   # basta con el principio del archivo
+            for m in tar:
+                texto = dichos.get(m.name.split("/")[-1], "")
+                if texto and not re.search(r"\d", texto) and texto not in clips:
+                    clips[texto] = decode_audio(io.BytesIO(tar.extractfile(m).read()))
+                    if len(clips) == 4 * FRASES:
+                        break
+        azar, clips = np.random.default_rng(7), list(clips.items())
+        for n, (tipo, mitad) in enumerate((("limpio", "a"), ("sucio", "a"), ("limpio", "b"), ("sucio", "b"))):
+            suyos = clips[n * FRASES:(n + 1) * FRASES]
+            guardar(f"{tipo}_{idioma}_{mitad}", [y for _, x in suyos for y in (estropear(x, azar) if tipo == "sucio" else x, np.zeros(int(SR * azar.uniform(.8, 2.2)), np.float32))],
+                    "\n".join(t for t, _ in suyos), idioma)
+
+
+def nada():
+    """Sonidos en los que nadie habla (Hush-Bench, de Udgam Labs, CC0): todo lo que se oiga ahí es inventado."""
+    import csv, urllib.request
+    from faster_whisper.audio import decode_audio
+    base = "https://huggingface.co/datasets/udgamlabs/hush-bench/resolve/main"
+    abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "subtitle-asr-evaluation/1.0"}), timeout=120).read()
+    tabla = lambda n: list(csv.DictReader(io.StringIO(abrir(f"{base}/{n}.csv").decode())))
+    dudosos, filas = {f["id"] for f in tabla("holdout")}, tabla("clips")
+    for mitad, desde in (("a", 0), ("b", 1)):
+        trozos = []
+        for tipo, cuantos in (("music", 36), ("noise", 24), ("silence", 6), ("nonverbal", 12)):
+            suyas = [f for f in filas if f["category"] == tipo and f["id"] not in dudosos]
+            trozos += [y for f in suyas[desde::len(suyas) // cuantos][:cuantos] for y in (decode_audio(io.BytesIO(abrir(f"{base}/{f['file']}")))[:40 * SR], np.zeros(SR, np.float32))]
+        guardar(f"nada_en_{mitad}", trozos, "")
 
 
 # ----------------------------------------------------------- los oyentes
@@ -246,7 +304,7 @@ def normalizar(texto, idioma):
     from whisper_normalizer.basic import BasicTextNormalizer
     from whisper_normalizer.english import EnglishTextNormalizer
     texto = re.sub(r"\[[^\]]*\]", " ", texto)
-    if idioma == "zh":
+    if idioma in ("zh", "ja", "ko"):   # no separan palabras, o no siempre igual: se cuentan las letras
         return list(re.sub(r"[^\w]", "", texto))
     return (EnglishTextNormalizer() if idioma == "en" else BasicTextNormalizer())(texto).split()
 
@@ -290,6 +348,8 @@ def puntuar(combinaciones, grupos=None):
             if not all((SALIDAS / n / f"{g}.json").exists() for n in c):
                 fila.append("—"); continue
             e = errores(ref, normalizar(combinar(c, g), idioma))
+            if not ref:
+                fila.append(f"{e[0]} inventadas"); continue
             fila.append(f"{100 * e[0] / len(ref):.2f} ({e[1]}/{e[2]}/{e[3]})")
             for clave in (g[-1], "ab"):
                 s = sumas.setdefault((clave, idioma, "+".join(c)), [0, 0]); s[0] += e[0]; s[1] += len(ref)
@@ -304,6 +364,10 @@ if __name__ == "__main__":
         preparar()
     elif paso == "peliculas":
         peliculas()
+    elif paso == "idiomas":
+        idiomas()
+    elif paso == "nada":
+        nada()
     elif paso == "escuchar":
         escuchar(sys.argv[3].split(","), sys.argv[4:])
     else:
