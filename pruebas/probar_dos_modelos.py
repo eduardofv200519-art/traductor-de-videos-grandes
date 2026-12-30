@@ -27,7 +27,7 @@ def escuchar(carpeta: str, parar: float = 2.0) -> list | float:
         video = motor.analizar(corto)
         p = motor.Proyecto(video, video.origenes()[0], "large-v3-turbo", "Latinoamérica", W / carpeta)
         try:
-            p.obtener_texto(avisos.append, lambda parte: parte > parar and alto.set(), alto)
+            p.obtener_texto(avisos.append, lambda parte: parte > parar and "Escuchando" in avisos[-1] and alto.set(), alto)
             salida.append([(l.texto, round(l.inicio, 2), round(l.fin, 2), l.dudosa) for l in p.lineas])
         except motor.Cancelado:
             salida.append(p.estado.get("escuchado", 0) / 16000)
