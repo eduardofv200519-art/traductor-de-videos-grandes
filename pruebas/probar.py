@@ -190,6 +190,8 @@ t = motor._votar(motor._alinear([pal("a b c d"), pal("a z b c d"), pal("a z b c 
 assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here") == "Doctor Javago is here"
 assert vota("Doctor Javago is here", "Doctor Javago is here", "Doctor Zhivago is here", nombres={"zhivago"}) == "Doctor Zhivago is here"
 assert vota("where is the car", "where is the car", "where is Zhivago car", nombres={"zhivago"}) == "where is the car"
+# cuánto acuerdo hubo en una palabra: de ahí salen las líneas dudosas
+casilla = [motor.Palabra(0, 1, " Leaves", 1.0), motor.Palabra(0, 1, " leaves,", .5), motor.Palabra(0, 1, " lifts", 1.0), None]; assert abs(motor._acuerdo(casilla, casilla[0]) - 1.55 / 4) < 1e-9
 # chino y japonés, letra a letra: cada modelo los reparte a su manera
 assert [x.word for x in motor._por_letras(motor.Palabra(0, 1, "「行く」、OK"))] == ["「行", "く」、", "OK"] and motor._por_letras(motor.Palabra(0, 1, " hello")) == [motor.Palabra(0, 1, " hello")]
 # lo que entendieron las demás viaja con su línea, solo si de verdad cambia

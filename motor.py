@@ -91,6 +91,8 @@ EJEMPLOS = {
 CON_COHERE = ((0, 1.0), (18, 1.0), (9, 0.9), (27, 1.1), 1)
 # Lo que vale el voto de una escucha que no oyó nada, frente al de una palabra oída con total seguridad.
 NADA = 0.5
+# Una línea se marca como dudosa si alguna de sus palabras no llega a esta parte de los votos.
+ACUERDO = 0.5
 # Dólares por millón de tokens: entrada, salida, guardar en caché, leer de caché.
 PRECIOS = {"claude-opus-5-6": (4, 20, 5, 0.2), "claude-sonnet-5-6": (2, 10, 2.5, 0.1)}
 
@@ -753,6 +755,15 @@ def _escriben_bien(red: list[list]) -> list[list[bool]]:
     return bien
 
 
+def _peso_voto(p: "Palabra") -> float:
+    return 0.1 + 0.9 * p.probability   # más cuanto más segura está la escucha que la oyó
+
+
+def _acuerdo(casilla: list, palabra: "Palabra") -> float:
+    """Qué parte de los votos se llevó esa palabra: 1 si todas las escuchas la oyeron sin dudar."""
+    return sum(_peso_voto(p) for p in casilla if p and _limpia(p.word) == _limpia(palabra.word)) / len(casilla)
+
+
 def _ganadora(casilla: list, bien: list[bool], nombres: frozenset = frozenset()) -> tuple["Palabra", float]:
     """La palabra con más votos, y cuántos: cada escucha cuenta más cuanto más segura está. Si una reconoció ahí un nombre
     de los que escribió el usuario, y las demás oyeron algo parecido, es ese nombre: «Zhivago», y no «Javago»."""
@@ -760,7 +771,7 @@ def _ganadora(casilla: list, bien: list[bool], nombres: frozenset = frozenset())
     for k, p in enumerate(casilla):
         if p:
             grupos.setdefault(_limpia(p.word), []).append((p, bien[k]))
-    votos = {c: sum(0.1 + 0.9 * p.probability for p, _ in g) for c, g in grupos.items()}
+    votos = {c: sum(_peso_voto(p) for p, _ in g) for c, g in grupos.items()}
     clave = max(votos, key=votos.get)
     cuantos = votos[clave]
     if clave not in nombres:
@@ -1037,15 +1048,17 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                     red = _alinear(escuchas)
                     votadas = _votar(red, voces, nombres, sum(isinstance(m, tuple) for m in maneras))
                     palabras = [p for _, p in votadas]
+                    dudas = [_acuerdo(red[n], p) < ACUERDO for n, p in votadas]
                     nuevas = _cortar_en_lineas(palabras)
                     otras = _otras_versiones(red, [n for n, _ in votadas], nuevas)
                 else:
                     palabras = escuchas[0]
+                    dudas = [p.probability < 0.2 for p in palabras]
                     nuevas = _cortar_en_lineas(palabras)
                     otras = [""] * len(nuevas)
                 i = 0
                 for (ini, fin, texto, cantidad), otra in zip(nuevas, otras):
-                    dudosa = bool(min(p.probability for p in palabras[i:i + cantidad]) < 0.2)
+                    dudosa = any(dudas[i:i + cantidad])
                     i += cantidad
                     if not re.search(r"\w", texto) or (len(proy.lineas) >= 3 and all(l.texto == texto for l in proy.lineas[-3:])):
                         continue   # solo signos («...», «♪»), o el modelo se quedó repitiendo la misma frase

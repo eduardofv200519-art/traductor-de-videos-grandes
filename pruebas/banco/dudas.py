@@ -15,7 +15,7 @@ def lineas(nombres, grupo):
         votadas = motor._votar(red, voces, fiables=banco.fiables(nombres))
         for _, _, linea, cuantas in motor._cortar_en_lineas([p for _, p in votadas]):
             suyas, k = votadas[k:k + cuantas], k + cuantas
-            votos = [sum(.1 + .9 * q.probability for q in red[n] if q and motor._limpia(q.word) == motor._limpia(p.word)) / len(red[n]) for n, p in suyas]
+            votos = [motor._acuerdo(red[n], p) for n, p in suyas]
             palabras = banco.normalizar(linea, idioma)
             oido += palabras
             duena += [len(salida)] * len(palabras)
