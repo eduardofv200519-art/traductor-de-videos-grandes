@@ -508,6 +508,17 @@ def _en_cache(repo: str) -> Path:
     return Path(huggingface_hub.constants.HF_HUB_CACHE) / f"models--{repo.replace('/', '--')}"
 
 
+def _borrar_modelo(repo: str) -> None:
+    """Sus archivos grandes están en una carpeta común a todos los modelos: borrar solo la suya no libera nada."""
+    import huggingface_hub.constants
+    try:
+        guardados = huggingface_hub.scan_cache_dir(huggingface_hub.constants.HF_HUB_CACHE)
+        guardados.delete_revisions(*(v.commit_hash for r in guardados.repos if r.repo_id == repo for v in r.revisions)).execute()
+    except Exception:   # solo es limpieza: si falla, se pierde espacio, pero se puede seguir
+        pass
+    shutil.rmtree(_en_cache(repo), ignore_errors=True)
+
+
 def _modelo_whisper(modelo: str, avisar, progreso, cancelar) -> str:
     """La carpeta del modelo, listo para usar. El recomendado se publica en otro formato: se convierte una sola vez."""
     import faster_whisper.utils as fw
@@ -525,7 +536,7 @@ def _modelo_whisper(modelo: str, avisar, progreso, cancelar) -> str:
         convertir(original, listo, progreso=progreso)
         if listo.is_relative_to(CARPETA_APP):   # ya no hacen falta: ni el original ni el modelo que usaban las versiones anteriores
             for viejo in (THEWHISPER[0], fw._MODELS[modelo]):
-                shutil.rmtree(_en_cache(viejo), ignore_errors=True)
+                _borrar_modelo(viejo)
     return str(listo)
 
 

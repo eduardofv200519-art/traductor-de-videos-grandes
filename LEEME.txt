@@ -16,7 +16,7 @@ CÓMO ABRIRLO
      encima el archivo y pulsa Enter.
      Si pide permiso para acceder a una carpeta o disco, acéptalo.
   La primera vez descarga lo que necesita y tarda unos minutos.
-  Necesitas unos 7 GB libres.
+  Necesitas unos 6 GB libres.
 
 CÓMO USARLO
   1. "Elegir un video" y luego "Empezar".
@@ -25,7 +25,7 @@ CÓMO USARLO
      - Si el video ya trae subtítulos en otro idioma, los usa (minutos).
      - Si no, escucha el audio. En un Mac con chip Apple lo escucha cinco veces,
        con dos modelos distintos, y vota palabra por palabra: una película de
-       2 horas tarda unos 10 minutos en un M6. Con una tarjeta NVIDIA escucha
+       2 horas tarda unos 8 minutos en un M6. Con una tarjeta NVIDIA escucha
        tres veces con un solo modelo. En las demás computadoras escucha una vez
        y puede tardar horas. La barra dice cuánto falta.
   2. La traducción, a elegir:

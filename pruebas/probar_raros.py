@@ -190,6 +190,22 @@ def _(d):
     r = subprocess.run([sys.executable, "-c", "import motor; print(motor._modelo_whisper('large-v3-turbo', print, print, None))"],
                        cwd=Path(motor.__file__).parent, env={**os.environ, "HF_HOME": str(d)}, capture_output=True, text=True)
     assert r.stdout.strip() == str(listo), r.stderr[-400:]
+@caso("borra del todo el modelo que ya no hace falta, y no toca los demás", "e")
+def _(d):
+    import huggingface_hub.constants as hf
+    from huggingface_hub.utils._shared_blobs import publish_blob_to_shared_store
+    hub, grandes = d / "hub", []
+    for n, repo in enumerate(("uno/viejo", "otro/nuevo")):   # como los guarda huggingface_hub: el archivo grande, en una carpeta común
+        suya, version, huella = hub / f"models--{repo.replace('/', '--')}", str(n) * 40, "ab"[n] * 64
+        for c in ("blobs", "refs", f"snapshots/{version}"): (suya / c).mkdir(parents=True)
+        (suya / "blobs" / huella).write_bytes(b"x" * 1000), (suya / "refs/main").write_text(version), (suya / f"snapshots/{version}/model.bin").symlink_to(f"../../blobs/{huella}")
+        assert publish_blob_to_shared_store(blob_path=str(suya / "blobs" / huella), xet_hash=huella, cache_dir=hub, expected_size=1000)
+        grandes.append(hub / "blobs" / huella[:2] / huella)
+    assert all(g.is_file() for g in grandes)
+    antes, hf.HF_HUB_CACHE = hf.HF_HUB_CACHE, str(hub)
+    try: motor._borrar_modelo("uno/viejo"), motor._borrar_modelo("no/existe")
+    finally: hf.HF_HUB_CACHE = antes
+    assert not grandes[0].exists() and not (hub / "models--uno--viejo").exists() and (hub / "models--otro--nuevo/snapshots" / ("1" * 40) / "model.bin").stat().st_size == 1000
 @caso("el segundo modelo falla en el segundo trozo: repite ese trozo con el otro", "e")
 def _(d):
     veces = []
