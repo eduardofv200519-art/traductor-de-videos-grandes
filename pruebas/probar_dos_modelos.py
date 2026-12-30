@@ -4,6 +4,7 @@ Uso, con el Python y las variables del iniciador: probar_dos_modelos.py CARPETA 
 import os, subprocess, sys, threading, time, wave
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import mlx.core as mx
 import motor
 
 W, AUDIO = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
@@ -34,6 +35,8 @@ def escuchar(carpeta: str, parar: float = 2.0) -> list | float:
 
     t, hilo = time.time(), threading.Thread(target=tarea)
     hilo.start(), hilo.join()
+    guardada = mx.get_active_memory() + mx.get_cache_memory()
+    assert guardada < 2e8, f"{carpeta}: no soltó {guardada / 1e9:.1f} GB de la gráfica"
     raros = [a for a in avisos if "OJO" in a or "falló" in a or "No se pudo" in a]
     assert salida and not raros, f"{carpeta}: {raros or 'el hilo se cayó'}"
     print(f"{carpeta}: {time.time() - t:.0f} s,", f"{len(salida[0])} líneas," if isinstance(salida[0], list) else f"parado en el segundo {salida[0]:.0f},",
@@ -41,13 +44,10 @@ def escuchar(carpeta: str, parar: float = 2.0) -> list | float:
     return salida[0]
 
 
-import mlx.core as mx   # noqa: E402
 seguido = escuchar("seguido")
-assert mx.get_active_memory() + mx.get_cache_memory() < 2e8, "no soltó la memoria de la gráfica"
 primera, segunda = escuchar("con pausas", .45), escuchar("con pausas", .7)
 assert 0 < primera < segunda, "no siguió donde quedó"
 por_partes = escuchar("con pausas")
 assert por_partes == seguido, "con pausas sale otro texto:\n" + "\n".join(f"{a}\n{b}" for a, b in zip(seguido, por_partes) if a != b)
 assert escuchar("otra vez") == seguido, "la segunda vez sale otro texto"
-assert mx.get_active_memory() + mx.get_cache_memory() < 2e8, "no soltó la memoria de la gráfica"
 print("DOS MODELOS BIEN")

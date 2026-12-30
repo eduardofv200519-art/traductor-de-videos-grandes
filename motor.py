@@ -1028,7 +1028,7 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
     # La marca solo queda puesta si el programa se cerró de golpe. A la segunda vez seguida se deja la gráfica.
     if estado.get("usando_grafica"):
         estado["caidas"] = estado.get("caidas", 0) + 1
-    estado["usando_grafica"] = True
+    estado["usando_grafica"], oido = True, None
     proy.guardar()
     try:
         oido = Oido(ruta_modelo, pistas, avisar, solo_procesador=estado.get("caidas", 0) >= 2)
@@ -1099,8 +1099,9 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                 estado["escuchado"], estado["caidas"] = pos, 0
                 proy.guardar()
                 progreso(pos / total)
-            oido.soltar_cohere()
     finally:
+        if oido:
+            oido.soltar_cohere()   # también al pausar: la ventana sigue abierta, y el modelo ocupa casi 3 GB
         estado["usando_grafica"] = False
         proy.guardar()
     audio.unlink(missing_ok=True)

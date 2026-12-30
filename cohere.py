@@ -105,8 +105,9 @@ class Cohere:
         self.tipo = self.p["model.encoder.out_norm.weight"].dtype
 
     def soltar(self) -> None:
-        """Devuelve la memoria: MLX se guarda la que usó hasta que se le pide."""
+        """Devuelve la memoria: MLX se guarda la que usó, y la que se libere después, hasta que se le pide."""
         self.p = {}
+        self.mx.set_cache_limit(0)
         self.mx.clear_cache()
 
     # --- las piezas
@@ -212,24 +213,23 @@ class Cohere:
 
     # --- escuchar
 
-    def escuchar(self, datos: np.ndarray, idioma: str | None, desfase: float = 0, ritmo: float = 1.0, modo: str = "verbatim"):
-        """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...]).
-        Sin idioma, lo reconoce en cada ventana. El modo «clean» se salta los titubeos y las palabras repetidas."""
+    def escuchar(self, datos: np.ndarray, idioma: str, desfase: float = 0, ritmo: float = 1.0):
+        """Va entregando, ventana a ventana, (segundo en que acaba, [(inicio, fin, palabra, seguridad), ...])."""
         ventanas = cortes(datos, desfase, VENTANA * min(1, ritmo))
         for n in range(0, len(ventanas), A_LA_VEZ):
             grupo = [v for v in ventanas[n:n + A_LA_VEZ] if v[1] - v[0] >= SR // 10]   # menos de una décima no es nada
             if grupo:
-                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], ritmo) for a, b in grupo], idioma, modo)):
+                for (a, b), palabras in zip(grupo, self._varias([_a_ritmo(datos[a:b], ritmo) for a, b in grupo], idioma)):
                     yield b / SR, [(a / SR + i * ritmo, a / SR + f * ritmo, texto, seguridad) for texto, i, f, seguridad in palabras]
 
-    def _varias(self, ondas, idioma, modo):
+    def _varias(self, ondas, idioma):
         mx, rasgos = self.mx, [_espectro(o, self.filtros) for o in ondas]
         largos = [len(r) for r in rasgos]
         mel = mx.array(np.stack([np.pad(r, ((0, max(largos) - len(r)), (0, 0))) for r in rasgos]))
         oido, mascara, estados = self._oir(mel.astype(self.tipo), mx.array(largos))
         memoria = self._por("model.decoder.proj", oido)
         caches = [([], []) for _ in range(self.de["num_hidden_layers"])]
-        pedido = f"<|startofcontext|><|startoftranscript|><|pnc|><|{modo}|><|{idioma or 'unklang'}|>"
+        pedido = f"<|startofcontext|><|startoftranscript|><|pnc|><|verbatim|><|{idioma}|>"
         sigue = mx.array([[self.principio, *self.fichas.encode(pedido, add_special_tokens=False).ids]] * len(ondas))
         dichas, seguras, acabadas = [[] for _ in ondas], [[] for _ in ondas], set()
         for _ in range(MAXIMO):
