@@ -354,7 +354,7 @@ def escuchar(oyentes, grupos):
 
 
 def programa(nombre, grupos):
-    """El programa entero, del archivo a las líneas de los subtítulos, sin decirle el idioma."""
+    """El programa entero, del archivo a las líneas de los subtítulos, sin decirle el idioma. En NOTAS, los nombres de los personajes."""
     import threading
     for g in grupos:
         destino = SALIDAS / nombre / f"{g}.json"
@@ -362,7 +362,7 @@ def programa(nombre, grupos):
             continue
         t, avisos = time.time(), []
         video = motor.analizar(DATOS / f"{g}.wav")
-        p = motor.Proyecto(video, video.origenes()[0], "large-v3-turbo", "Latinoamérica", W / "tmp" / nombre)
+        p = motor.Proyecto(video, video.origenes()[0], "large-v3-turbo", "Latinoamérica", W / "tmp" / nombre, notas=os.environ.get("NOTAS", ""))
         p.borrar_avance()
         try:
             p.obtener_texto(avisos.append, lambda f: None, threading.Event())
