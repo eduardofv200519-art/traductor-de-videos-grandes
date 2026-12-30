@@ -123,7 +123,7 @@ def peliculas():
 
 # Frases leídas en otros idiomas (FLEURS, de Google, CC BY 4.0): tal cual, y estropeadas como una grabación mala.
 # Los cuatro últimos no los sabe Cohere.
-IDIOMAS = {"fr": "fr_fr", "de": "de_de", "it": "it_it", "pt": "pt_br", "ja": "ja_jp", "ko": "ko_kr", "zh": "cmn_hans_cn", "ar": "ar_eg",
+IDIOMAS = {"es": "es_419", "fr": "fr_fr", "de": "de_de", "it": "it_it", "pt": "pt_br", "ja": "ja_jp", "ko": "ko_kr", "zh": "cmn_hans_cn", "ar": "ar_eg",
            "ru": "ru_ru", "hi": "hi_in", "tr": "tr_tr", "sv": "sv_se"}
 FRASES = 15
 
@@ -145,6 +145,8 @@ def idiomas():
     import tarfile, urllib.request
     from faster_whisper.audio import decode_audio
     for idioma, carpeta in IDIOMAS.items():
+        if (DATOS / f"sucio_{idioma}_b.wav").exists():
+            continue
         base = f"https://huggingface.co/datasets/google/fleurs/resolve/main/data/{carpeta}"
         abrir = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": AGENTE}), timeout=120)
         dichos = {c[1]: c[2] for c in (l.split("\t") for l in abrir(f"{base}/test.tsv").read().decode().splitlines())}
