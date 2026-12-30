@@ -27,12 +27,11 @@ def medir(tarea):
     combo, grupo = tarea
     texto, idioma = banco.referencia(grupo)
     ref, salidas = banco.normalizar(texto, idioma), {}
-    for partes in zip(*(banco.leidas(n, grupo) for n in combo)):
-        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
+    for escuchas, voces in banco.oidas(combo, grupo):
         red = motor._alinear(escuchas) if len(escuchas) > 1 else [[p] for p in escuchas[0]]
         for nada in (.3, .5, .7, .9) if banco.fiables(combo) and len(escuchas) > 1 else (.5,):
             motor.NADA = nada
-            salidas.setdefault(f"programa {nada}", []).append("".join(p.word for _, p in motor._votar(red, partes[0]["voces"], fiables=banco.fiables(combo)))
+            salidas.setdefault(f"programa {nada}", []).append("".join(p.word for _, p in motor._votar(red, voces, fiables=banco.fiables(combo)))
                                                               if len(escuchas) > 1 else "".join(p.word for p in escuchas[0]))
         for beta, nulo in PESOS if len(escuchas) > 1 else ():
             salidas.setdefault((beta, nulo), []).append(votar(red, beta, nulo))

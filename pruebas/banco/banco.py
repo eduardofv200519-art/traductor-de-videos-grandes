@@ -253,6 +253,53 @@ def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(8, 5), modo
     return oir
 
 
+def qwen(repo, desfase=0.0, ventana=35, nombres=None):
+    """Qwen3-ASR y Mega-ASR, su versión entrenada con audios malos, leídos con el paquete mlx-audio. No dicen cuándo se oye
+    cada palabra: llevan el principio y el final de su ventana, y «con_momentos» las sitúa."""
+    import mlx.core as mx
+    import cohere as c
+    from mlx_audio.lm.models.cache import KVCache
+    from mlx_audio.stt import load
+    carpeta = MODELOS / repo
+    for f in ("config.json", "generation_config.json", "chat_template.json", "merges.txt", "vocab.json", "tokenizer_config.json", "preprocessor_config.json",
+              "model.safetensors.index.json", "model.safetensors"):
+        bajar(f"https://huggingface.co/mlx-community/{repo}/resolve/main/{f}", carpeta / f)
+    m = _abiertos.get(carpeta) or load(str(carpeta))._model
+    _abiertos[carpeta], fichas, finales = m, m._tokenizer, m._eos_token_ids()
+
+    def oir(datos, idioma, voces):
+        c.BUSCA, c.PAUSA = 8, 5
+        ventanas, salida = c.cortes(datos, desfase, ventana), []
+        for n in range(0, len(ventanas), 4):
+            grupo, entradas = ventanas[n:n + 4], []
+            for a, b in grupo:
+                rasgos, mascara, cuantas = m._preprocess_audio(np.pad(datos[a:b], (0, max(z - y for y, z in grupo) - (b - a))))
+                entradas.append(m._build_inputs_embeds(m._build_prompt(cuantas, idioma, nombres), m.get_audio_features(rasgos, mascara))[0])
+            cache = [KVCache() for _ in range(m.config.text_config.num_hidden_layers)]
+            puntos = m._forward_with_embeds(mx.stack(entradas), cache)[:, -1].astype(mx.float32)
+            dichas, acabadas = [[] for _ in grupo], set()
+            for _ in range(15 * ventana):
+                mejor, seguridad = mx.argmax(puntos, -1), mx.exp(puntos.max(-1) - mx.logsumexp(puntos, -1))
+                mx.eval(mejor, seguridad)
+                for k, (ficha, s) in enumerate(zip(mejor.tolist(), seguridad.tolist())):
+                    if ficha in finales:
+                        acabadas.add(k)
+                    elif k not in acabadas:
+                        dichas[k].append((ficha, s))
+                if len(acabadas) == len(grupo):
+                    break
+                puntos = m._forward_with_embeds(m.model.embed_tokens(mejor[:, None]), cache)[:, -1].astype(mx.float32)
+            for (a, b), suyas in zip(grupo, dichas):
+                largos = [len(fichas.decode([f for f, _ in suyas[:i + 1]], skip_special_tokens=True)) for i in range(len(suyas))]
+                texto, palabras = fichas.decode([f for f, _ in suyas], skip_special_tokens=True), []
+                for w in re.finditer(r"\S+", texto):
+                    palabras.append((" " + w.group(), min((s for (_, s), i, f in zip(suyas, [0] + largos, largos) if f > w.start() and i < w.end()), default=0.5)))
+                salida += [(a / SR, b / SR, p, s) for p, s in c._sin_bucles(palabras)]
+        print(f"   memoria: {mx.get_active_memory() / 1e9:.2f} GB, máximo {mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
+        return salida
+    return oir
+
+
 _abiertos = {}
 ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
 COHERE = "cohere-transcribe-2.0-8bit"
@@ -269,6 +316,8 @@ OYENTES = {
     # Sin titubeos ni repeticiones; y sin decirle el idioma.
     "l1": lambda: cohere_propio(COHERE, modo="clean", corte=(5, 1)), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean", corte=(5, 1)),
     "a1": lambda: cohere_propio(COHERE, solo=True, corte=(5, 1)),
+    "x1": lambda: qwen("Mega-ASR-8bit"), "x2": lambda: qwen("Mega-ASR-8bit", 18.0), "x3": lambda: qwen("Mega-ASR-8bit", 0.0, 120),
+    "y1": lambda: qwen("Qwen3-ASR-1.7B-8bit"), "y2": lambda: qwen("Qwen3-ASR-1.7B-8bit", 18.0), "y3": lambda: qwen("Qwen3-ASR-1.7B-8bit", 0.0, 120), "z1": lambda: qwen("Qwen3-ASR-0.6B-8bit"),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
 }
 
@@ -375,20 +424,51 @@ def leidas(nombre, grupo):
     return json.loads((SALIDAS / nombre / f"{grupo}.json").read_text())["partes"]
 
 
+def con_momentos(palabras, guia):
+    """Pone cada palabra en el momento en que la oyó otra escucha; las que esa no oyó, entre sus vecinas."""
+    from difflib import SequenceMatcher
+    salida = []
+    for (a, b), suyas in groupby(palabras, lambda p: (p.start, p.end)):
+        suyas, cerca = list(suyas), [p for p in guia if a - 1 < (p.start + p.end) / 2 < b + 1]
+        cuando = [None] * len(suyas)
+        for i, j, n in SequenceMatcher(None, [motor._limpia(p.word) for p in suyas], [motor._limpia(p.word) for p in cerca], autojunk=False).get_matching_blocks():
+            cuando[i:i + n] = [(p.start, p.end) for p in cerca[j:j + n]]
+        for falta, cuales in groupby(range(len(suyas)), lambda i: cuando[i] is None):
+            if falta:
+                cuales = list(cuales)
+                i, j, n = cuales[0], cuales[-1] + 1, len(cuales)
+                fin = cuando[j][0] if j < len(suyas) else min(b, cuando[i - 1][1] + .35 * n) if i else b
+                ini = cuando[i - 1][1] if i else max(a, fin - .35 * n)
+                paso = max(0, fin - ini) / n
+                cuando[i:j] = [(ini + k * paso, ini + (k + 1) * paso) for k in range(n)]
+        salida += [p._replace(start=x, end=y) for p, (x, y) in zip(suyas, cuando)]
+    return salida
+
+
+def oidas(nombres, grupo):
+    """Trozo a trozo, lo que oyó cada uno, y los momentos en que hay voz."""
+    guias = leidas("e1", grupo) if any(n[0] in "xyz" for n in nombres) else [None] * 999
+    for guia, *partes in zip(guias, *(leidas(n, grupo) for n in nombres)):
+        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
+        if guia:
+            ella = [q for p in guia["palabras"] for q in motor._por_letras(motor.Palabra(*p))]
+            escuchas = [con_momentos(e, ella) if n[0] in "xyz" else e for n, e in zip(nombres, escuchas)]
+        yield escuchas, partes[0]["voces"]
+
+
 def fiables(nombres):
-    """Cuántos son de Cohere. Tienen que ir los primeros."""
+    """Cuántos son de Cohere, o de los que inventan tan poco como él. Tienen que ir los primeros."""
     return sum(n[0] not in "wt" for n in nombres)
 
 
 def combinar(nombres, grupo):
     """El texto que sale de la votación del programa entre esos oyentes."""
     texto = []
-    for partes in zip(*(leidas(n, grupo) for n in nombres)):
-        escuchas = [[q for p in parte["palabras"] for q in motor._por_letras(motor.Palabra(*p))] for parte in partes]
+    for escuchas, voces in oidas(nombres, grupo):
         if len(escuchas) == 1:
             texto += [p.word for p in escuchas[0]]
         else:
-            texto += [p.word for _, p in motor._votar(motor._alinear(escuchas), partes[0]["voces"], fiables=fiables(nombres))]
+            texto += [p.word for _, p in motor._votar(motor._alinear(escuchas), voces, fiables=fiables(nombres))]
     return "".join(texto)
 
 
