@@ -14,6 +14,7 @@ import numpy as np
 IDIOMAS = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 SR = 16000
 VENTANA, BUSCA = 35, 5   # segundos que escucha de una vez, y en cuántos del final busca un silencio para cortar
+PAUSA = 1                # décimas de segundo que dura ese silencio
 A_LA_VEZ = 4             # ventanas que atiende juntas: la gráfica rinde más
 MAXIMO = 500             # fichas por ventana: el triple de lo que cabe hablando rápido
 _SIGNOS = {"", *",.!?;:…，。！？；：、」』）"}
@@ -27,8 +28,8 @@ def cortes(datos: np.ndarray, desfase: float = 0, ventana: float = VENTANA) -> l
         fin = pos + int((desfase if desfase and not salida else ventana) * SR)
         if fin < len(datos):
             cola = datos[fin - BUSCA * SR:fin]
-            energia = (cola[: len(cola) // paso * paso].reshape(-1, paso) ** 2).mean(1)
-            fin += int(energia.argmin()) * paso + paso // 2 - BUSCA * SR
+            energia = np.convolve((cola[: len(cola) // paso * paso].reshape(-1, paso) ** 2).mean(1), np.ones(PAUSA), "valid")
+            fin += int(energia.argmin()) * paso + PAUSA * paso // 2 - BUSCA * SR
         salida.append((pos, min(fin, len(datos))))
         pos = salida[-1][1]
     return salida

@@ -1,6 +1,6 @@
 """Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
 Uso: banco.py CARPETA datos | peliculas | idiomas | nada | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
-import io, json, os, platform, re, sys, time, wave
+import io, json, os, platform, re, sys, time, unicodedata, wave
 from itertools import groupby
 from pathlib import Path
 
@@ -233,7 +233,7 @@ def sin_ruido():
     return limpiar
 
 
-def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None):
+def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None, corte=(5, 1)):
     """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
     import cohere as c
     carpeta = MODELOS / modelo
@@ -243,6 +243,7 @@ def cohere_propio(modelo, desfase=0.0, ritmos=(1.0,), antes=None):
     _abiertos[carpeta], antes = m, antes and antes()
 
     def oir(datos, idioma, voces):
+        c.BUSCA, c.PAUSA = corte   # dónde parte el audio: en cuántos segundos busca una pausa, y de cuántas décimas
         palabras = [p for _, ps in m.escuchar(antes(datos) if antes else datos, idioma, desfase, ritmos) for p in ps]
         print(f"   memoria: {m.mx.get_active_memory() / 1e9:.2f} GB, máximo {m.mx.get_peak_memory() / 1e9:.2f} GB", flush=True)
         return palabras
@@ -262,6 +263,8 @@ OYENTES = {
     "d1": lambda: cohere_propio(COHERE, 0.0, (1.0,), sin_ruido), "d2": lambda: cohere_propio(COHERE, 18.0, (1.0,), sin_ruido),
     # Varias velocidades a la vez, promediando ficha a ficha.
     "v1": lambda: cohere_propio(COHERE, 0.0, (1.0, .92, 1.08)), "v2": lambda: cohere_propio(COHERE, 18.0, (1.0, .92, 1.08)),
+    # Cortando en la pausa de medio segundo más callada de los últimos 8, que rara vez cae dentro de una palabra.
+    "e1": lambda: cohere_propio(COHERE, corte=(8, 5)), "e2": lambda: cohere_propio(COHERE, 18.0, corte=(8, 5)),
     "u1": lambda: cohere_propio(COHERE, 0.0, (1.0, .84, .92, 1.08, 1.16)),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"),
 }
@@ -301,12 +304,18 @@ def escuchar(oyentes, grupos):
 # ------------------------------------------------------------ la medida
 
 def normalizar(texto, idioma):
-    from whisper_normalizer.basic import BasicTextNormalizer
+    """Sin mayúsculas ni signos. En inglés, además, con los números y las contracciones escritos siempre igual."""
     from whisper_normalizer.english import EnglishTextNormalizer
     texto = re.sub(r"\[[^\]]*\]", " ", texto)
-    if idioma in ("zh", "ja", "ko"):   # no separan palabras, o no siempre igual: se cuentan las letras
-        return list(re.sub(r"[^\w]", "", texto))
-    return (EnglishTextNormalizer() if idioma == "en" else BasicTextNormalizer())(texto).split()
+    if idioma == "en":
+        return EnglishTextNormalizer()(texto).split()
+    texto = unicodedata.normalize("NFKC", texto).lower()
+    texto = texto.replace("ё", "е") if idioma == "ru" else texto
+    if idioma == "ar":   # las vocales y los adornos de algunas letras se ponen o no según quién escribe
+        texto = re.sub(r"[\u064b-\u065f\u0640]", "", texto).translate(str.maketrans("أإآىة", "اااية"[:4] + "ه"))
+    texto = "".join(" " if unicodedata.category(c)[0] in "PSZC" else c for c in texto)
+    # Chino, japonés y coreano no separan palabras, o no siempre igual: se cuentan las letras.
+    return list(texto.replace(" ", "")) if idioma in ("zh", "ja", "ko") else texto.split()
 
 
 def errores(ref, oido):
