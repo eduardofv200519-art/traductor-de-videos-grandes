@@ -236,7 +236,7 @@ def sin_ruido():
     return limpiar
 
 
-def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(5, 1), modo="verbatim", solo=False):
+def cohere_propio(modelo, desfase=0.0, ritmo=1.0, antes=None, corte=(8, 5), modo="verbatim", solo=False):
     """El del programa (cohere.py), con la versión en 8 bits que publica mlx-community."""
     import cohere as c
     carpeta = MODELOS / modelo
@@ -261,13 +261,14 @@ OYENTES = {
     "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
     "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
     "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
-    "q1": lambda: cohere_propio(COHERE), "q2": lambda: cohere_propio(COHERE, 18.0),
-    "q3": lambda: cohere_propio(COHERE, 9.0, 0.9), "q4": lambda: cohere_propio(COHERE, 27.0, 1.1),   # más despacio y más deprisa
-    "d1": lambda: cohere_propio(COHERE, antes=sin_ruido), "d2": lambda: cohere_propio(COHERE, 18.0, antes=sin_ruido),
-    # Cortando en la pausa de medio segundo más callada de los últimos 8, que rara vez cae dentro de una palabra.
-    "e1": lambda: cohere_propio(COHERE, corte=(8, 5)), "e2": lambda: cohere_propio(COHERE, 18.0, corte=(8, 5)),
+    "q1": lambda: cohere_propio(COHERE, corte=(5, 1)), "q2": lambda: cohere_propio(COHERE, 18.0, corte=(5, 1)),   # cortando donde menos se oye
+    "q3": lambda: cohere_propio(COHERE, 9.0, 0.9, corte=(5, 1)), "q4": lambda: cohere_propio(COHERE, 27.0, 1.1, corte=(5, 1)),   # más despacio y más deprisa
+    "d1": lambda: cohere_propio(COHERE, antes=sin_ruido, corte=(5, 1)), "d2": lambda: cohere_propio(COHERE, 18.0, antes=sin_ruido, corte=(5, 1)),
+    # Cortando en la pausa de medio segundo más callada de los últimos 8: las del programa.
+    "e1": lambda: cohere_propio(COHERE), "e2": lambda: cohere_propio(COHERE, 18.0), "e3": lambda: cohere_propio(COHERE, 9.0, 0.9), "e4": lambda: cohere_propio(COHERE, 27.0, 1.1),
     # Sin titubeos ni repeticiones; y sin decirle el idioma.
-    "l1": lambda: cohere_propio(COHERE, modo="clean"), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean"), "a1": lambda: cohere_propio(COHERE, solo=True),
+    "l1": lambda: cohere_propio(COHERE, modo="clean", corte=(5, 1)), "l2": lambda: cohere_propio(COHERE, 18.0, modo="clean", corte=(5, 1)),
+    "a1": lambda: cohere_propio(COHERE, solo=True, corte=(5, 1)),
     "n1": lambda: cohere(MODELOS / "cohere-nano"), "m1": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit"), "m2": lambda: cohere_propio("cohere-transcribe-2.0-nano-8bit", 9.0),
 }
 

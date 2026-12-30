@@ -203,6 +203,8 @@ def _(d):
     for desfase in (0.0, 18.0):
         c = cohere.cortes(x, desfase); assert c[0][0] == 0 and c[-1][1] == len(x) and all(a[1] == b[0] for a, b in zip(c, c[1:])) and all(b - a <= 35 * 16000 for a, b in c), c
     assert 32 < cohere.cortes(x)[0][1] / 16000 < 33 and cohere.cortes(x[:0]) == [] and cohere.cortes(x[:100]) == [(0, 100)]
+    junta = lambda t: " ".join(p for p, _ in cohere._sin_bucles([(w, .9) for w in t.split()]))
+    assert junta("well Hey, " + "hey! " * 153 + "you there") == "well Hey, hey! you there" and junta("I know. " * 9 + "yes") == "I know. I know. yes" and junta("no no no no, he said no no no") == "no no no no, he said no no no" and junta("") == ""
     t = np.arange(16000) / 16000; y = cohere._a_ritmo(np.sin(2 * np.pi * 440 * t).astype(np.float32), 1.1); assert len(y) == 14545 and abs(np.abs(np.fft.rfft(y)).argmax() * 16000 / len(y) - 484) < 2 and abs(y.std() - .707) < .01
     puntos = np.full((12, 4), -9.0); puntos[:, 0] = 0
     for paso, letra in ((2, 1), (3, 1), (6, 2), (9, 2)): puntos[paso, [0, letra]] = -9, 0

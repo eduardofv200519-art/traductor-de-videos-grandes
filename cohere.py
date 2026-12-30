@@ -1,7 +1,8 @@
 """Cohere Transcribe 2 en la gráfica de los Mac con chip Apple: texto, momento de cada palabra y seguridad.
 
-El modelo es de Cohere (licencia Apache 2.0). Este código es una versión reducida del de mlx-audio (licencia MIT, © Prince
-Canuma, y © 2026 Neywa Labs Inc.), que a su vez adapta el de Hugging Face Transformers (licencia Apache 2.0).
+El modelo es de Cohere (licencia Apache 2.0). Este código es una versión reducida del de mlx-audio (licencia MIT, © 2024
+Prince Canuma y © 2026 Neywa Labs Inc.), que a su vez adapta el de Hugging Face Transformers (licencia Apache 2.0). Las
+licencias están en LICENCIAS.txt.
 """
 
 import json
@@ -14,8 +15,8 @@ import numpy as np
 
 IDIOMAS = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 SR = 16000
-VENTANA, BUSCA = 35, 5   # segundos que escucha de una vez, y en cuántos del final busca un silencio para cortar
-PAUSA = 1                # décimas de segundo que dura ese silencio
+VENTANA, BUSCA = 35, 8   # segundos que escucha de una vez, y en cuántos del final busca una pausa para cortar
+PAUSA = 5                # décimas de segundo de esa pausa: tan larga, rara vez cae dentro de una palabra
 A_LA_VEZ = 4             # ventanas que atiende juntas: la gráfica rinde más
 MAXIMO = 500             # fichas por ventana: el triple de lo que cabe hablando rápido
 _SIGNOS = {"", *",.!?;:…，。！？；：、」』）"}
@@ -23,7 +24,7 @@ _SIN_ESPACIOS = re.compile("[\u3040-\u30ff\u3400-\u9fff]")   # japonés y chino
 
 
 def cortes(datos: np.ndarray, desfase: float = 0, ventana: float = VENTANA) -> list[tuple[int, int]]:
-    """Reparte el audio en ventanas, cada una hasta el momento más callado de sus últimos segundos.
+    """Reparte el audio en ventanas, cada una hasta la pausa más callada de sus últimos segundos.
     Con «desfase» la primera es más corta: así otra escucha corta en sitios distintos."""
     pos, salida, paso = 0, [], SR // 10
     while pos < len(datos):
@@ -34,6 +35,24 @@ def cortes(datos: np.ndarray, desfase: float = 0, ventana: float = VENTANA) -> l
             fin += int(energia.argmin()) * paso + PAUSA * paso // 2 - BUSCA * SR
         salida.append((pos, min(fin, len(datos))))
         pos = salida[-1][1]
+    return salida
+
+
+def _sin_bucles(palabras: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """A veces el modelo se atasca y repite lo mismo decenas de veces: se quedan las dos primeras."""
+    dichas, salida, i = [re.sub(r"[^\w\s]", "", p).strip().lower() for p, _ in palabras], [], 0
+    while i < len(palabras):
+        for n in range(1, 9):   # cuántas palabras tiene lo que se repite
+            fin = i + n
+            while dichas[fin:fin + n] == dichas[i:i + n]:
+                fin += n
+            if fin - i >= max(4 * n, 12):
+                salida += palabras[i:i + 2 * n]
+                i = fin
+                break
+        else:
+            salida.append(palabras[i])
+            i += 1
     return salida
 
 
@@ -251,7 +270,7 @@ class Cohere:
     def _situar(self, fichas, seguras, estados, mel) -> list[tuple[str, float, float, float]]:
         """Busca en qué momento se dice cada palabra: primero sus letras, y luego los bordes que mejor le encajan."""
         mx, largo = self.mx, mel.shape[1]
-        palabras = self._palabras(fichas, seguras)
+        palabras = _sin_bucles(self._palabras(fichas, seguras))
         suyas = [[l for l in self.letras.encode(unicodedata.normalize("NFKC", p.strip()).casefold(), add_special_tokens=False).ids if l != self.nada]
                  for p, _ in palabras]
         todas, tiempos = [l for ls in suyas for l in ls], [None] * len(palabras)
