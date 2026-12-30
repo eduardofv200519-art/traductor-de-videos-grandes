@@ -1,5 +1,5 @@
 """Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
-Uso: banco.py CARPETA datos | peliculas | idiomas | nada | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
+Uso: banco.py CARPETA datos | peliculas | idiomas | nada | detectar [GRUPO...] | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
 import io, json, os, platform, re, sys, time, unicodedata, wave
 from itertools import groupby
 from pathlib import Path
@@ -304,6 +304,22 @@ def escuchar(oyentes, grupos):
             print(f"{nombre} {g}: {time.time() - t:.0f} s, {sum(len(p['palabras']) for p in partes)} palabras", flush=True)
 
 
+def detectar(grupos):
+    """¿Reconoce cada modelo de Whisper el idioma, con el mismo método del programa?"""
+    import threading
+    for nombre in ("w1", "t1"):
+        OYENTES[nombre]()
+        oido = motor.Oido.__new__(motor.Oido)
+        oido.modelo = _abiertos[ACTUAL if nombre == "w1" else MODELOS / "thewhisper-ct2"]
+        malos = []
+        for g in grupos or sorted(p.stem for p in DATOS.glob("*_a.wav")):
+            with wave.open(str(DATOS / f"{g}.wav")) as w:
+                r = oido.idioma_de(w, threading.Event())
+            if not r or r[0][0] != referencia(g)[1] or r[0][1] < .8:
+                malos.append(f"{g}: " + (" ".join(f"{i} {v:.2f}" for i, v in r[:3]) or "nada"))
+        print(f"{nombre}: {len(malos)} dudosos o equivocados", *malos, sep="\n   ", flush=True)
+
+
 # ------------------------------------------------------------ la medida
 
 def normalizar(texto, idioma):
@@ -380,6 +396,8 @@ if __name__ == "__main__":
         idiomas()
     elif paso == "nada":
         nada()
+    elif paso == "detectar":
+        detectar(sys.argv[3:])
     elif paso == "escuchar":
         escuchar(sys.argv[3].split(","), sys.argv[4:])
     else:
