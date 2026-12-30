@@ -34,8 +34,9 @@ Medido con audio en inglés que no se usó para ajustar el programa:
 | Programas de TV, audio limpio (24 min) | 3,7 % |
 | Programas de TV, con música y ruido de fondo (24 min) | 3,8 % |
 | *Suddenly* (1954), película completa con sonido de la época (77 min) | 9,8 % |
+| La misma película, escribiendo antes los nombres de los personajes | 9,1 % |
 
-En la película, buena parte de las diferencias son nombres propios y formas de escribir («okay» por «OK»). Escribir los nombres de los personajes antes de empezar ayuda.
+En la película, parte de las diferencias son formas de escribir lo mismo («okay» por «OK»), no errores de oído.
 
 En un Mac con chip Apple escucha cada parte tres veces y se queda con lo que diga la mayoría: una película de 2 horas tarda unos 16 minutos en un M6. Sin gráfica compatible escucha una sola vez y puede tardar horas.
 

@@ -14,7 +14,8 @@ SALA, BUTACA, REALCE = "#24131A", "#37202A", "#4A2D39"      # fondo, botones y b
 COSTURA, APAGADO, CAMPO = "#8B6474", "#9C808A", "#180B10"   # bordes, texto desactivado y casillas para escribir
 LUZ, PENUMBRA = "#F7ECE6", "#C9ADB2"                        # texto principal y secundario
 SUBTITULO, SUBTITULO_VIVO, SUBTITULO_HONDO = "#FFDF6B", "#FFEBA3", "#E3C04B"
-FAMILIAS = ("Avenir Next", "Segoe UI", "Inter", "Ubuntu", "DejaVu Sans")   # la primera que haya en la computadora
+# La primera que haya en la computadora. En Mac, «Avenir» y no «Avenir Next»: a este tamaño, Tk separa demasiado sus letras.
+FAMILIAS = ("Avenir", "Segoe UI", "Inter", "Ubuntu", "DejaVu Sans")
 
 
 # --------------------------------------------------------------- dibujos
