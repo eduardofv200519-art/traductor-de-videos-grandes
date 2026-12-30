@@ -211,7 +211,7 @@ def _(d):
     veces = []
     def falla(s, manera):
         veces.append(manera)
-        if len(veces) == len(motor.CON_COHERE) + 2: raise RuntimeError("[metal::malloc] sin memoria")   # la segunda escucha del segundo trozo
+        if len(veces) == len(motor.CON_COHERE) + 2: raise IndexError("fuera de la lista")   # la segunda escucha del segundo trozo, y un fallo cualquiera
     a = oido_falso(d, falla); assert len(a) == 1 and "sigo solo con el otro" in a[0] and veces == [*motor.CON_COHERE, *motor.CON_COHERE[:2], 0, 1, 2], (a, veces)
 @caso("también falla la gráfica: termina con el procesador", "e")
 def _(d):

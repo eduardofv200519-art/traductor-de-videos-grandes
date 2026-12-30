@@ -1066,7 +1066,9 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                             if oidas:
                                 escuchas[-1] += oidas
                                 proy.mostrar(pos / sr + oidas[0].start, _cortar_en_lineas(oidas)[0][2])
-                except (RuntimeError, ValueError) as e:
+                except Cancelado:
+                    raise
+                except Exception as e:   # sea lo que sea, mejor seguir con lo que quede que dejar la película a medias
                     if oido.cohere:
                         oido.soltar_cohere()
                         avisar(f"OJO: el modelo que mejor oye los audios difíciles falló; sigo solo con el otro. ({e})")
