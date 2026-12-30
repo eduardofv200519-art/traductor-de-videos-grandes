@@ -1,0 +1,216 @@
+"""Banco de pruebas: hace escuchar a varios modelos los mismos audios malos y cuenta las palabras equivocadas.
+Uso: banco.py CARPETA datos | escuchar OYENTE[,OYENTE...] [GRUPO...] | puntuar"""
+import io, json, os, platform, re, sys, time, wave
+from itertools import groupby
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(RAIZ), str(Path(__file__).resolve().parent)]
+import numpy as np
+import motor
+
+W, SR = Path(sys.argv[1]), 16000
+DATOS, SALIDAS, MODELOS = W / "datos", W / "salidas", W / "modelos"
+CHINO = re.compile(r"[\u4e00-\u9fff]")
+
+
+# ------------------------------------------------------------ los audios
+
+def guardar(grupo, trozos, texto, idioma="en", **mas):
+    DATOS.mkdir(parents=True, exist_ok=True)
+    x = np.concatenate(trozos)
+    with wave.open(str(DATOS / f"{grupo}.wav"), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(SR), w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+    (DATOS / f"{grupo}.json").write_text(json.dumps({"texto": texto, "idioma": idioma, "segundos": len(x) / SR, **mas}, ensure_ascii=False))
+    print(f"{grupo}: {len(x) / SR / 60:.1f} min, {len(texto.split())} palabras", flush=True)
+
+
+def leer(ruta):
+    import pyarrow.parquet as pq
+    return pq.read_table(ruta).to_pylist()
+
+
+def audio(fila):
+    from faster_whisper.audio import decode_audio
+    return decode_audio(io.BytesIO(fila["audio"]["bytes"]))
+
+
+def preparar():
+    """Mitad «a» para ajustar y mitad «b» para el examen final. Los clips van seguidos, con una pausa, como escenas de una película."""
+    from rapidfuzz.distance import Levenshtein
+    D = W / "descargas"
+    for tipo in "distortion dropout echo far_field mixed noise obstructed recording".split():
+        filas = leer(D / f"vitw_real_{tipo}.parquet")
+        for idioma, elegidas in (("en", [f for f in filas if not CHINO.search(f["answer"])]), ("zh", [f for f in filas if CHINO.search(f["answer"])])):
+            for mitad, suyas in (("a", elegidas[::2]), ("b", elegidas[1::2])):
+                if idioma == "zh" and mitad == "a":
+                    continue
+                azar, trozos = np.random.default_rng(7), []
+                for f in suyas:
+                    trozos += [audio(f), np.zeros(int(SR * azar.uniform(.8, 2.2)), np.float32)]
+                guardar(f"{tipo}_{idioma}_{mitad}", trozos, "\n".join(f["answer"] for f in suyas), idioma)
+    for n, mitad in ((0, "a"), (1, "b")):   # cenas de cuatro personas en su cocina, con el micrófono lejos
+        f = leer(D / f"chime6_{n}.parquet")[0]
+        turnos = [(q, next(g)[1]) for q, g in groupby(zip(f["speakers"], f["timestamps_start"]), lambda t: t[0])]
+        dichos = [(q, [p for _, p in g]) for q, g in groupby(zip(f["word_speakers"], f["transcript"]), lambda t: t[0])]
+        # Cuando dos hablan a la vez, las dos listas no siguen siempre el mismo orden: se casan por quién habla.
+        casados = [(turnos[m.a + k][1], m.b + k) for m in Levenshtein.editops([q for q, _ in turnos], [q for q, _ in dichos]).as_matching_blocks() for k in range(m.size)]
+        desde, hasta = 20 * 60, 45 * 60
+        primero, ultimo = (next(d for t, d in casados if t >= borde) for borde in (desde, hasta))
+        texto = [p for _, palabras in dichos[primero:ultimo] for p in palabras]
+        guardar(f"cena_en_{mitad}", [audio(f)[desde * SR:hasta * SR]], " ".join(texto))
+    filas = leer(D / "meanwhile.parquet")
+    for mitad, suyas in (("a", filas[::2]), ("b", filas[1::2])):
+        guardar(f"tv_en_{mitad}", [y for f in suyas for y in (audio(f), np.zeros(SR, np.float32))], "\n".join(f["text"] for f in suyas))
+
+
+# ----------------------------------------------------------- los oyentes
+
+def whisper(carpeta, manera, **cambios):
+    import ctranslate2
+    from faster_whisper import WhisperModel
+    mac = sys.platform == "darwin" and platform.machine() == "arm64"
+    m = _abiertos.get(carpeta) or WhisperModel(str(carpeta), device="mps" if mac else "cpu", compute_type="int8", cpu_threads=4)
+    _abiertos[carpeta] = m
+    opciones = {**motor.ESCUCHAS[manera], **cambios}
+
+    def oir(datos, idioma, voces):
+        ctranslate2.set_random_seed(len(datos) + manera)
+        ejemplo = motor.EJEMPLOS.get(idioma) if opciones.get("condition_on_previous_text") else None
+        salida, repetibles = [], motor.EJEMPLOS.get(idioma, "")
+        for s in m.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, initial_prompt=ejemplo, **opciones)[0]:
+            if s.words and not motor._es_invento(s.text.strip(), s.words[0].start, s.words[-1].end, voces, "vad_filter" in opciones, repetibles):
+                salida += [(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words]
+        return salida
+    return oir
+
+
+def whisper_por_tandas(carpeta):
+    """Como lo usan los autores de TheWhisper: tramos hablados de hasta 30 s, sin fichas de tiempo y varios a la vez."""
+    from faster_whisper import BatchedInferencePipeline
+    whisper(carpeta, 1)
+    m = BatchedInferencePipeline(_abiertos[carpeta])
+
+    def oir(datos, idioma, voces):
+        salida = []
+        for s in m.transcribe(datos, language=idioma, beam_size=5, word_timestamps=True, batch_size=4, without_timestamps=True, vad_parameters=motor.VAD)[0]:
+            salida += [(float(p.start), float(p.end), p.word, float(p.probability)) for p in s.words or ()]
+        return salida
+    return oir
+
+
+def cohere(carpeta, desfase=0.0):
+    from cohere_oido import Cohere
+    c = _abiertos.get(carpeta) or Cohere(str(carpeta))
+    _abiertos[carpeta] = c
+    return lambda datos, idioma, voces: c.escuchar(datos, idioma, desfase)
+
+
+_abiertos = {}
+ACTUAL = Path(os.environ.get("MODELO_ACTUAL", MODELOS / "fw-turbo"))
+OYENTES = {
+    "w0": lambda: whisper(ACTUAL, 0), "w1": lambda: whisper(ACTUAL, 1), "w2": lambda: whisper(ACTUAL, 2),
+    "t0": lambda: whisper(MODELOS / "thewhisper-ct2", 0), "t1": lambda: whisper(MODELOS / "thewhisper-ct2", 1), "t2": lambda: whisper(MODELOS / "thewhisper-ct2", 2),
+    "tb": lambda: whisper_por_tandas(MODELOS / "thewhisper-ct2"),
+    "c1": lambda: cohere(MODELOS / "cohere-2.0"), "c2": lambda: cohere(MODELOS / "cohere-2.0", 18.0),
+    "n1": lambda: cohere(MODELOS / "cohere-nano"),
+}
+
+
+def trozos(grupo):
+    """El audio en partes de 10 minutos, cortadas igual que en el programa, con los momentos en que hay voz."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    with wave.open(str(DATOS / f"{grupo}.wav")) as w:
+        total, pos = w.getnframes(), 0
+        while pos < total:
+            w.setpos(pos)
+            datos = np.frombuffer(w.readframes(motor.MINUTOS_POR_TROZO * 60 * SR), np.int16).astype(np.float32) / 32768
+            if pos + len(datos) < total:
+                datos = datos[:motor._fin_de_trozo(datos, SR)]
+            yield pos / SR, datos, [(v["start"] / SR, v["end"] / SR) for v in get_speech_timestamps(datos, VadOptions(**motor.VAD_FINO))]
+            pos += len(datos)
+
+
+def escuchar(oyentes, grupos):
+    grupos = grupos or sorted(p.stem for p in DATOS.glob("*.wav"))
+    for nombre in oyentes:
+        oir = None
+        for g in grupos:
+            destino = SALIDAS / nombre / f"{g}.json"
+            if destino.exists():
+                continue
+            oir = oir or OYENTES[nombre]()
+            idioma, t, partes = json.loads((DATOS / f"{g}.json").read_text())["idioma"], time.time(), []
+            for desde, datos, voces in trozos(g):
+                partes.append({"desde": desde, "voces": voces, "palabras": oir(datos, idioma, voces)})
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text(json.dumps({"tardo": time.time() - t, "partes": partes}, ensure_ascii=False))
+            print(f"{nombre} {g}: {time.time() - t:.0f} s, {sum(len(p['palabras']) for p in partes)} palabras", flush=True)
+
+
+# ------------------------------------------------------------ la medida
+
+def normalizar(texto, idioma):
+    from whisper_normalizer.basic import BasicTextNormalizer
+    from whisper_normalizer.english import EnglishTextNormalizer
+    texto = re.sub(r"\[[^\]]*\]", " ", texto)
+    if idioma == "zh":
+        return list(re.sub(r"[^\w]", "", texto))
+    return (EnglishTextNormalizer() if idioma == "en" else BasicTextNormalizer())(texto).split()
+
+
+def errores(ref, oido):
+    from rapidfuzz.distance import Levenshtein
+    e = Levenshtein.editops(ref, oido)
+    tipos = [x.tag for x in e]
+    return len(tipos), tipos.count("replace"), tipos.count("delete"), tipos.count("insert")
+
+
+def referencia(grupo):
+    d = json.loads((DATOS / f"{grupo}.json").read_text())
+    return d["texto"], d["idioma"]
+
+
+def leidas(nombre, grupo):
+    return json.loads((SALIDAS / nombre / f"{grupo}.json").read_text())["partes"]
+
+
+def combinar(nombres, grupo):
+    """El texto que sale de la votación del programa entre esos oyentes."""
+    texto = []
+    for partes in zip(*(leidas(n, grupo) for n in nombres)):
+        escuchas = [[motor.Palabra(*p) for p in parte["palabras"]] for parte in partes]
+        if len(escuchas) == 1:
+            texto += [p.word for p in escuchas[0]]
+        else:
+            texto += [p.word for _, p in motor._votar(motor._alinear(escuchas), partes[0]["voces"])]
+    return "".join(texto)
+
+
+def puntuar(combinaciones, grupos=None):
+    grupos = grupos or sorted(p.stem for p in DATOS.glob("*.wav"))
+    print("| grupo | palabras |" + "".join(f" {'+'.join(c)} |" for c in combinaciones))
+    sumas = {}
+    for g in grupos:
+        texto, idioma = referencia(g)
+        ref, fila = normalizar(texto, idioma), []
+        for c in combinaciones:
+            if not all((SALIDAS / n / f"{g}.json").exists() for n in c):
+                fila.append("—"); continue
+            e = errores(ref, normalizar(combinar(c, g), idioma))
+            fila.append(f"{100 * e[0] / len(ref):.2f} ({e[1]}/{e[2]}/{e[3]})")
+            for clave in (g[-1], "ab"):
+                s = sumas.setdefault((clave, idioma, "+".join(c)), [0, 0]); s[0] += e[0]; s[1] += len(ref)
+        print(f"| {g} | {len(ref)} |" + "".join(f" {x} |" for x in fila), flush=True)
+    for (mitad, idioma, c), (e, n) in sorted(sumas.items()):
+        print(f"total {mitad} {idioma} {c}: {100 * e / n:.2f} % de {n}")
+
+
+if __name__ == "__main__":
+    paso = sys.argv[2]
+    if paso == "datos":
+        preparar()
+    elif paso == "escuchar":
+        escuchar(sys.argv[3].split(","), sys.argv[4:])
+    else:
+        puntuar([c.split("+") for c in sys.argv[3].split(",")], sys.argv[4:])
