@@ -173,6 +173,7 @@ def oido_falso(d, monkey):
         def __init__(s, modelo, pistas, avisar, solo_procesador=False): s.cohere, s.en_grafica = not solo_procesador, not solo_procesador
         def idioma_de(s, *a): return [("en", 1.0)]
         def sumar_cohere(s, *a): pass
+        def soltar_cohere(s): s.cohere = False
         def maneras(s): return motor.CON_COHERE if s.cohere else (0, 1, 2) if s.en_grafica else (0,)
         def escuchar(s, datos, idioma, manera, voces):
             monkey(s, manera)

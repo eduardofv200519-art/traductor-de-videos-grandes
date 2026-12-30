@@ -344,8 +344,9 @@ def normalizar(texto, idioma):
     """Sin mayúsculas ni signos. En inglés, además, con los números y las contracciones escritos siempre igual."""
     from whisper_normalizer.english import EnglishTextNormalizer
     texto = re.sub(r"\[[^\]]*\]", " ", texto)
-    if idioma == "en":
-        return EnglishTextNormalizer()(texto).split()
+    if idioma == "en":   # «alright» y «all right» son maneras de escribir lo mismo, no un error de oído
+        iguales = {"alright": "all right", "goodnight": "good night", "goodbye": "good bye", "okay": "ok"}
+        return " ".join(iguales.get(p, p) for p in EnglishTextNormalizer()(texto).split()).split()
     texto = unicodedata.normalize("NFKC", texto).lower()
     texto = texto.replace("ё", "е") if idioma == "ru" else texto
     if idioma == "ar":   # las vocales y los adornos de algunas letras se ponen o no según quién escribe

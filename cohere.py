@@ -85,6 +85,11 @@ class Cohere:
         self.p = mx.load(str(carpeta / "model.safetensors"))
         self.tipo = self.p["model.encoder.out_norm.weight"].dtype
 
+    def soltar(self) -> None:
+        """Devuelve la memoria: MLX se guarda la que usó hasta que se le pide."""
+        self.p = {}
+        self.mx.clear_cache()
+
     # --- las piezas
 
     def _por(self, nombre, x):

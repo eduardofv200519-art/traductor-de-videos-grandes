@@ -590,6 +590,11 @@ class Oido:
         except Exception as e:
             avisar(f"OJO: no pude usar el modelo que mejor oye los audios difíciles; sigo solo con el otro. ({e})")
 
+    def soltar_cohere(self) -> None:
+        if self.cohere:
+            self.cohere.soltar()
+        self.cohere = None
+
     def idioma_de(self, audio: wave.Wave_read, cancelar) -> list[tuple[str, float]]:
         """Escucha momentos repartidos por todo el video, porque el principio puede estar en otro idioma.
         Devuelve los idiomas con el peso de cada uno, del más hablado al menos."""
@@ -1020,7 +1025,7 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                                 proy.mostrar(pos / sr + oidas[0].start, _cortar_en_lineas(oidas)[0][2])
                 except (RuntimeError, ValueError) as e:
                     if oido.cohere:
-                        oido.cohere = None
+                        oido.soltar_cohere()
                         avisar(f"OJO: el modelo que mejor oye los audios difíciles falló; sigo solo con el otro. ({e})")
                     elif oido.en_grafica:
                         avisar(f"La gráfica falló; sigo con el procesador, más lento ({e}).")
@@ -1049,6 +1054,7 @@ def _transcribir(proy: "Proyecto", pista: Pista, modelo: str, avisar, progreso, 
                 estado["escuchado"], estado["caidas"] = pos, 0
                 proy.guardar()
                 progreso(pos / total)
+            oido.soltar_cohere()
     finally:
         estado["usando_grafica"] = False
         proy.guardar()
