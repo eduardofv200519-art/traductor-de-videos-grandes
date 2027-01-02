@@ -234,7 +234,7 @@ def analizar(ruta: str | Path) -> Video:
     try:
         with av.open(str(ruta)) as c:
             duraciones = [c.duration / av.time_base] if c.duration else []
-            pistas, cuenta = [], {"audio": 0, "subtitle": 0}
+            pistas, cuenta, hay_imagen = [], {"audio": 0, "subtitle": 0}, bool(c.streams.video)
             for s in c.streams:
                 if s.duration and s.time_base and s.type in ("audio", "video"):
                     duraciones.append(float(s.duration * s.time_base))
@@ -263,8 +263,8 @@ def analizar(ruta: str | Path) -> Video:
             raise ErrorUsuario(explicar(e, ruta.name)) from e
         raise ErrorUsuario(f"No pude abrir «{ruta.name}» como video. ¿Está completo?\n({e})") from e
     video = Video(ruta, duracion, pistas)
-    if not video.origenes():
-        raise ErrorUsuario(f"«{ruta.name}» no tiene audio ni subtítulos de texto que se puedan traducir.")
+    if not video.origenes() and not (hay_imagen and duracion > 1):   # una foto no es un video mudo
+        raise ErrorUsuario(f"No encontré en «{ruta.name}» audio, subtítulos ni imagen en movimiento. ¿Seguro que es un video?")
     return video
 
 
@@ -367,6 +367,52 @@ def guardar_audio(video: Video, pista: Pista, formato: str, destino: str | Path,
     return destino
 
 
+def _libre(carpeta: Path, nombre: str, sufijo: str, propios=()) -> Path:
+    """Ruta de salida que nunca pisa un archivo que no haya creado este programa."""
+    n = 1
+    while True:
+        ruta = carpeta / f"{nombre}{'' if n == 1 else f' ({n})'}{sufijo}"
+        if not ruta.exists() or _mismo(ruta.name) in map(_mismo, propios):
+            return ruta
+        n += 1
+
+
+def _crear_mkv(video: Video, srt: Path, idioma: str, titulo: str, destino: Path, progreso, cancelar, voz: Path | None = None,
+               base: int = 0) -> None:
+    """Copia el video tal cual, sin perder calidad, con esos subtítulos dentro y, si la hay, con la voz encima del audio «base»."""
+    args = ["-fflags", "+genpts", "-i", str(video.ruta), "-i", str(srt)]   # los .avi viejos no traen los tiempos
+    mapas = ["-map", "0:V?"]
+    opciones = ["-c", "copy"]
+    if voz:
+        args += ["-i", str(voz), "-filter_complex",
+                 f"[0:a:{base}]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[o];"
+                 "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit[v1][v2];"
+                 "[o][v1]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=500[bajo];"
+                 "[bajo][v2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mezcla]"]
+        mapas += ["-map", "[mezcla]"]
+        opciones += ["-c:a:0", "aac", "-b:a:0", "192k", "-metadata:s:a:0", "language=spa",
+                     "-metadata:s:a:0", "title=Narración en español", "-disposition:a:0", "default"]
+    for n, p in enumerate(video.audios()):
+        mapas += ["-map", f"0:a:{p.indice}"]
+        if voz:
+            opciones += [f"-disposition:a:{n + 1}", "0"]
+    mapas += ["-map", "1:s:0"]
+    opciones += ["-metadata:s:s:0", f"language={idioma}", "-metadata:s:s:0", f"title={titulo}", "-disposition:s:0", "0" if voz else "default"]
+    n = 1
+    for p in video.pistas:
+        if p.tipo == "subtitulo" and (p.codec in SUBS_COPIABLES or p.codec in SUBS_DE_TEXTO):
+            mapas += ["-map", f"0:s:{p.indice}"]
+            opciones += [f"-c:s:{n}", "copy" if p.codec in SUBS_COPIABLES else "srt", f"-disposition:s:{n}", "0"]
+            n += 1
+    mapas += ["-map", "0:t?"]   # tipografías incluidas en algunos MKV
+    temporal = destino.with_name(destino.name + ".parcial")
+    try:
+        _correr_ffmpeg([*args, *mapas, *opciones, "-f", "matroska", str(temporal)], video.duracion, progreso, cancelar)
+        os.replace(temporal, destino)
+    finally:
+        temporal.unlink(missing_ok=True)
+
+
 # ------------------------------------------------------------- subtítulos
 
 def _tiempo_srt(s: float) -> str:
@@ -389,6 +435,11 @@ def escribir_srt(lineas: list[Linea], ruta: Path) -> None:
 _DIBUJO = re.compile(r"m(\s+-?[\d.]+){2}(\s+([mnlbspc]|-?[\d.]+))*\s*")
 
 
+def sin_etiquetas(texto: str) -> str:
+    """El texto de un subtítulo como se lee en la pantalla: sin «<i>» ni «{\\an8}»."""
+    return html.unescape(re.sub(r"</?[a-zA-Z][^>]*>|\{\\[^}]*\}", "", texto)).replace("\xa0", " ").strip()
+
+
 def leer_srt(ruta: Path) -> list[Linea]:
     contenido = ruta.read_text("utf-8-sig", errors="replace")
     marca = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{3})[^\n]*\n(.*?)"
@@ -396,7 +447,7 @@ def leer_srt(ruta: Path) -> list[Linea]:
     lineas = []
     for m in marca.finditer(contenido.replace("\r\n", "\n")):
         h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, m.groups()[:8])
-        texto = html.unescape(re.sub(r"</?[a-zA-Z][^>]*>|\{\\[^}]*\}", "", m[9])).replace("\xa0", " ").strip()
+        texto = sin_etiquetas(m[9])
         if not texto or _DIBUJO.fullmatch(texto):
             continue
         inicio, fin = h1 * 3600 + m1 * 60 + s1 + ms1 / 1000, h2 * 3600 + m2 * 60 + s2 + ms2 / 1000
@@ -405,6 +456,75 @@ def leer_srt(ruta: Path) -> list[Linea]:
     for n, l in enumerate(lineas, 1):
         l.id = n
     return lineas
+
+
+_TIEMPO = r"(-?)(?:(\d+)\s*:\s*)?(\d+)\s*:\s*(\d+)(?:\s*[,.:]\s*(\d+))?"
+# Lo normal es «00:00:01,000 --> 00:00:02,000», pero los traductores automáticos lo dejan así: «00: 00: 01.000 -> 00: 00: 02.000».
+_MARCA = re.compile(rf"{_TIEMPO}\s*(?:[-–—][-–—\s]*>|→)\s*{_TIEMPO}")
+
+
+def abrir_srt(ruta: str | Path) -> list[Linea]:
+    """Lee un .srt del usuario, venga de donde venga. El texto conserva sus cursivas, colores y posiciones."""
+    ruta = Path(ruta)
+    ajeno = ErrorUsuario(f"«{ruta.name}» no parece un archivo de subtítulos .srt: no encontré en él ninguna frase con su tiempo.")
+    datos = ruta.read_bytes() if ruta.stat().st_size < 2e7 else b""   # si pesa más, alguien eligió la película
+    if datos.startswith((b"PK\x03\x04", b"%PDF")):
+        raise ajeno
+    texto = re.sub("[\ufeff\x00-\x08\x0b\x0c\x0e-\x1f]", "", _decodificar(ruta.name, datos))
+    marcas, trozos = [], [[]]   # lo que hay antes de cada tiempo y, al final, lo que queda
+    for renglon in map(str.strip, re.split(r"[\r\n]+", texto)):
+        marca = _MARCA.match(renglon)
+        if marca:
+            marcas.append(marca.groups())
+            trozos.append([])
+        elif renglon:
+            trozos[-1].append(renglon)
+    if sum(bool(t) and t[-1].isdigit() for t in trozos[:-1]) * 2 > len(marcas):   # el número del siguiente no es parte de la frase
+        trozos = [t[:-1] if t and t[-1].isdigit() else t for t in trozos[:-1]] + trozos[-1:]
+    lineas = []
+    for marca, trozo in zip(marcas, trozos[1:]):
+        inicio, fin = ((-1 if signo else 1) * (int(h or 0) * 3600 + int(m) * 60 + int(s) + float(f"0.{ms or 0}"))
+                       for signo, h, m, s, ms in (marca[:5], marca[5:]))
+        if max(inicio, fin) >= 0 and sin_etiquetas("\n".join(trozo)):
+            lineas.append(Linea(0, max(inicio, 0.0), fin if fin > inicio else inicio + 2, "\n".join(trozo)))
+    if not lineas:
+        raise ajeno
+    lineas.sort(key=lambda l: l.inicio)
+    for n, l in enumerate(lineas, 1):
+        l.id = n
+    return lineas
+
+
+def _idioma_srt(ruta: Path, lineas: list[Linea]) -> str:
+    """Idioma de unos subtítulos en tres letras, por cómo están escritos o por su nombre («pelicula.en.srt»). Vacío si no se sabe."""
+    texto = " ".join(l.texto for l in lineas).lower()
+    if len(re.findall(r"[¿¡ñ]|\b(?:el|los|las|pero|muy|está|qué|usted|yo|eso|esto|aquí|sí)\b", texto)) > 0.02 * len(texto.split()):
+        return "spa"
+    _, punto, marca = ruta.stem.lower().rpartition(".")
+    nombre = IDIOMAS.get(marca.split("-")[0]) if punto else None
+    return next((c for c, n in IDIOMAS.items() if n == nombre and len(c) == 3), "")
+
+
+def pegar_srt(video: Video, srt: str | Path, salida: str | Path, avisar, progreso, cancelar) -> Path:
+    """Crea una copia del video con los subtítulos de ese .srt dentro, que se pueden encender y apagar. El original no se toca."""
+    srt, lineas = Path(srt), abrir_srt(srt)
+    _asegurar_duracion(video, avisar, cancelar)
+    avisar(f"«{srt.name}» trae {len(lineas)} subtítulos.")
+    ultimo, dura = _tiempo_srt(lineas[-1].inicio)[:8], _tiempo_srt(video.duracion)[:8]
+    if lineas[-1].inicio > video.duracion + 5:
+        avisar(f"OJO: el .srt sigue hasta {ultimo} y la película dura {dura}. Quizá sea de otra versión y los subtítulos salgan a destiempo.")
+    elif video.duracion > 600 and lineas[-1].inicio < video.duracion * 0.7:
+        avisar(f"OJO: el .srt llega solo hasta {ultimo} y la película dura {dura}. Quizá le falte una parte o sea de otra versión.")
+    avisar("Pegando los subtítulos a la película (la original no se toca)...")
+    salida = Path(salida)
+    _exigir_espacio(salida, video.ruta.stat().st_size * 1.05 + 2e8)
+    idioma, destino = _idioma_srt(srt, lineas), _libre(salida, _recortar(video.ruta.stem), " - CON SUBTÍTULOS.mkv")
+    with tempfile.TemporaryDirectory() as carpeta:
+        limpio = Path(carpeta) / "subtitulos.srt"
+        _guardar(limpio, "\n".join(f"{l.id}\n{_tiempo_srt(l.inicio)} --> {_tiempo_srt(l.fin)}\n{l.texto}\n" for l in lineas))
+        _crear_mkv(video, limpio, idioma or "und", f"{IDIOMAS.get(idioma, 'subtítulos').capitalize()} (mi .srt)", destino, progreso, cancelar)
+    avisar(f"Video creado: {destino.name}")
+    return destino
 
 
 def _quitar_repetidas(lineas: list[Linea]) -> list[Linea]:
@@ -1243,13 +1363,7 @@ class Proyecto:
         return [l for l in self.lineas if l.id not in self.traduccion]
 
     def _destino(self, sufijo: str) -> Path:
-        """Ruta de salida que nunca pisa un archivo que no haya creado este programa."""
-        n = 1
-        while True:
-            ruta = self.salida / f"{self.nombre}{'' if n == 1 else f' ({n})'}{sufijo}"
-            if not ruta.exists() or _mismo(ruta.name) in map(_mismo, self.estado["creados"]):
-                return ruta
-            n += 1
+        return _libre(self.salida, self.nombre, sufijo, self.estado["creados"])
 
     def _anotar(self, ruta: Path) -> None:
         if ruta.name not in self.estado["creados"]:
@@ -1562,43 +1676,9 @@ class Proyecto:
     def _unir(self, srt: Path, voz: Path | None, avisar, progreso, cancelar) -> Path:
         avisar("Creando el video nuevo (el original no se toca)...")
         _exigir_espacio(self.salida, self.video.ruta.stat().st_size * 1.05 + 2e8)
-        audios = self.video.audios()
-        args = ["-fflags", "+genpts", "-i", str(self.video.ruta), "-i", str(srt)]   # los .avi viejos no traen los tiempos
-        mapas = ["-map", "0:V?"]
-        opciones = ["-c", "copy"]
-        if voz:
-            base = self.origen.indice if self.origen.tipo == "audio" else next(
-                (p.indice for p in self.video.origenes() if p.tipo == "audio"), 0)
-            args += ["-i", str(voz), "-filter_complex",
-                     f"[0:a:{base}]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[o];"
-                     "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit[v1][v2];"
-                     "[o][v1]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=500[bajo];"
-                     "[bajo][v2]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mezcla]"]
-            mapas += ["-map", "[mezcla]"]
-            opciones += ["-c:a:0", "aac", "-b:a:0", "192k", "-metadata:s:a:0", "language=spa",
-                         "-metadata:s:a:0", "title=Narración en español", "-disposition:a:0", "default"]
-        for n, p in enumerate(audios):
-            mapas += ["-map", f"0:a:{p.indice}"]
-            if voz:
-                opciones += [f"-disposition:a:{n + 1}", "0"]
-        mapas += ["-map", "1:s:0"]
-        opciones += ["-c:s:0", "srt", "-metadata:s:s:0", "language=spa", "-metadata:s:s:0", "title=Español (Claude)",
-                     "-disposition:s:0", "0" if voz else "default"]
-        n = 1
-        for p in self.video.pistas:
-            if p.tipo == "subtitulo" and (p.codec in SUBS_COPIABLES or p.codec in SUBS_DE_TEXTO):
-                mapas += ["-map", f"0:s:{p.indice}"]
-                opciones += [f"-c:s:{n}", "copy" if p.codec in SUBS_COPIABLES else "srt", f"-disposition:s:{n}", "0"]
-                n += 1
-        mapas += ["-map", "0:t?"]   # tipografías incluidas en algunos MKV
+        base = self.origen.indice if self.origen.tipo == "audio" else next((p.indice for p in self.video.origenes() if p.tipo == "audio"), 0)
         destino = self._destino(" - ESPAÑOL.mkv")
-        temporal = destino.with_name(destino.name + ".parcial")
-        try:
-            _correr_ffmpeg([*args, *mapas, *opciones, "-f", "matroska", str(temporal)],
-                           self.video.duracion, progreso, cancelar)
-            os.replace(temporal, destino)
-        finally:
-            temporal.unlink(missing_ok=True)
+        _crear_mkv(self.video, srt, "spa", "Español (Claude)", destino, progreso, cancelar, voz, base)
         self._anotar(destino)
         avisar(f"Video creado: {destino.name}")
         return destino
@@ -1628,17 +1708,20 @@ def _decodificar(nombre: str, datos: bytes) -> str:
     """Entiende un .txt venga con la codificación que venga (Bloc de notas, TextEdit...)."""
     if datos.startswith(b"{\\rtf"):
         raise ErrorUsuario(f"«{nombre}» se guardó con formato (RTF). En TextEdit usa Formato > Convertir a texto sin formato, "
-                           "y guárdalo otra vez como .txt.")
+                           "y guárdalo otra vez.")
     if datos.startswith(b"PK\x03\x04") or datos.startswith(b"%PDF"):
         raise ErrorUsuario(f"«{nombre}» es un documento, no un texto. Pídele a Claude la traducción como archivo .txt.")
     if datos.startswith((b"\xff\xfe", b"\xfe\xff")):
         return datos.decode("utf-16", "replace")
-    for codificacion in ("utf-8-sig", "cp1252"):
-        try:
-            return datos.decode(codificacion)
-        except UnicodeDecodeError:
-            pass
-    return datos.decode("mac-roman")
+    datos = datos.removeprefix(b"\xef\xbb\xbf")
+    texto = datos.decode("utf-8", "replace")
+    malas = texto.count("\ufffd") - datos.count("\ufffd".encode())
+    if sum(c > "\x7f" for c in texto) >= 2 * malas:   # es UTF-8, aunque alguna letra suelta venga mal
+        return texto
+    try:
+        return datos.decode("cp1252")
+    except UnicodeDecodeError:
+        return datos.decode("mac-roman")
 
 
 def _leer_respuesta(texto: str) -> dict[int, str]:

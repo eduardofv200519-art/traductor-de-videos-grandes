@@ -11,6 +11,7 @@ El video se lee directo del disco. A Claude solo le llega el texto de los diálo
 - **Saca el texto** de los subtítulos que ya traiga el video o, si no trae, escuchando el audio en tu propia computadora.
 - **Lo traduce con Claude**, desde tu chat o de forma automática con una clave de la API.
 - **Crea los subtítulos** en español (`.srt`) y, si quieres, un video nuevo con los subtítulos dentro o con una voz en español encima. El original nunca se modifica.
+- **Pega un `.srt` que ya tengas** a una película: crea una copia, sin perder calidad, con esos subtítulos dentro, que se encienden y se apagan desde el reproductor. No escucha ni traduce nada.
 - **Guarda solo el audio** de un video en MP3, M4A o WAV.
 
 Se puede pausar, cerrar y seguir otro día.

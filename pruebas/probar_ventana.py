@@ -51,7 +51,21 @@ a.guardar_audio(); gira(lambda: a.hilo is None and visible() == ["final"]); asse
 assert (salida / (video.stem + ".mp3")).stat().st_size > 1e5 and len(list(salida.iterdir())) == carpetas + 1 and not errores, errores
 a._mostrar("video"); a.modo.set("api"); a.refrescar(); foto("api.png")
 a.cargar(__file__); assert errores and "como video" in errores[-1], errores
+# pegarle un .srt propio: se elige y ya está, sin proyecto ni preguntas
+mio, carta = salida / "mío.srt", salida / "carta.srt"; carta.write_text("Querida Ana:"); mio.write_text("1\n00:00:01,000 --> 00:00:30,000\n<i>Esto lo escribí yo.</i>\n", "cp1252")
+a.cargar(str(video)); a.salida, rotulo, hay = salida, a.boton["text"], set(salida.iterdir()); errores.clear()
+elige = []; app.filedialog.askopenfilename = lambda **k: elige.append(k["initialdir"]) or str(carta); a.pegar(); assert "no parece" in errores.pop() and visible() == ["video"] and a.hilo is None and elige == [str(video.resolve().parent)]
+app.filedialog.askopenfilename = lambda **k: ""; a.pegar(); assert visible() == ["video"] and a.hilo is None   # se arrepiente
+app.filedialog.askopenfilename = lambda **k: str(mio); a.pegar(); assert visible() == ["trabajo"] and a.boton_pausar["text"] == "Cancelar" and str(a.boton_pegar["state"]) == "disabled"
+a.pausar(); gira(lambda: a.hilo is None); assert visible() == ["video"] and "No se guardó nada" in a.texto.get("1.0", "end") and a.boton["text"] == rotulo and set(salida.iterdir()) == hay
+foto("con_srt.png"); a.pegar(); gira(lambda: a.hilo is None and visible() == ["final"]); nuevo, = set(salida.iterdir()) - hay
+assert nuevo.name == video.stem + " - CON SUBTÍTULOS.mkv" and nuevo.name in a.lista.get() and a.final.get() == app.PEGAR and a.boton["text"] == rotulo and not errores, errores
+gira(lambda: a.pantalla.texto == "Esto lo escribí yo." and a.pantalla.color == app.aspecto.LUZ); foto("pegado.png")
+# un video sin sonido: no hay nada que traducir, pero admite un .srt
+import subprocess; mudo = salida / "mudo.mp4"; subprocess.run([app.motor._ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=10", "-t", "3", str(mudo)], check=True)
+a.cargar(str(mudo)); assert visible() == ["video"] and str(a.boton["state"]) == str(a.boton_solo_audio["state"]) == "disabled" and str(a.boton_pegar["state"]) == "normal" and "no hay nada que traducir" in a.avisos.get()
+a.pegar(); gira(lambda: a.hilo is None and visible() == ["final"]); assert (salida / "mudo - CON SUBTÍTULOS.mkv").exists() and not errores, errores
 # solo audio: sin imagen, pero sin fallar
-import subprocess; mp3 = salida / "canción.mp3"; subprocess.run([app.motor._ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine", "-t", "3", str(mp3)], check=True)
+mp3 = salida / "canción.mp3"; subprocess.run([app.motor._ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine", "-t", "3", str(mp3)], check=True)
 a.cargar(str(mp3)); assert visible() == ["video"]; gira(lambda: a.pantalla.imagen is None); assert a.boton["text"] == "Empezar"
 r.destroy(); print("VENTANA BIEN")

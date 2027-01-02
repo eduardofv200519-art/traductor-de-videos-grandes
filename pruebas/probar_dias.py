@@ -62,6 +62,6 @@ a.pausar(); gira(r, lambda: a.hilo is None); assert 'En pausa' in texto(a) and a
 a._avance(0.1); a.fase = (time.monotonic() - 60, 0.1); a._avance(0.4); print('estimación:', a.falta.get()); assert '2 min' in a.falta.get() and a.porcentaje.get() == '40 %'
 # error del sistema explicado y registrado
 def disco(*x, **k): raise OSError(28, 'No space left on device')
-a._lanzar(disco, {}, con_proyecto=False); gira(r, lambda: a.hilo is None and errores); print(errores[-1]); assert 'Se llenó el disco' in errores[-1] and 'Traceback' in app.REGISTRO.read_text()
+a._lanzar(disco, {}, app.AUDIO); gira(r, lambda: a.hilo is None and errores); print(errores[-1]); assert 'Se llenó el disco' in errores[-1] and 'Traceback' in app.REGISTRO.read_text()
 assert 'sk-' not in app.AJUSTES.read_text() and 'clave' not in app.AJUSTES.read_text()
 a.cerrar(); print('VENTANA 2 BIEN')

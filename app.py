@@ -28,6 +28,8 @@ EXTENSIONES = "mkv mp4 avi mov m4v ts m2ts mts webm wmv flv mpg mpeg vob 3gp ogv
 TIPOS = [("Videos", " ".join(f"*.{e} *.{e.upper()}" for e in EXTENSIONES)), ("Todos", "*")]
 AJUSTES = motor.CARPETA_APP / "runtime" / "ajustes.json"
 REGISTRO = motor.CARPETA_APP / "runtime" / "registro.txt"
+# Cada trabajo que hace la ventana y lo que dice al terminar.
+TRADUCIR, AUDIO, PEGAR = "Listo, ya puedes verla en español", "Audio guardado", "Listo, ya puedes verla con tus subtítulos"
 
 
 def leer_ajustes() -> dict:
@@ -128,6 +130,8 @@ class App:
         self.origenes: dict[str, motor.Pista] = {}
         self.audios: dict[str, motor.Pista] = {}
         self.creados: list[Path] = []
+        self.tarea = TRADUCIR
+        self.mi_srt: list[motor.Linea] = []   # los subtítulos que el usuario está pegando a la película
         self.fase = (0.0, 0.0)   # cuándo empezó el paso actual y con qué avance, para calcular lo que falta
         self.escena: tuple = ()   # lo último que se pidió ver: momentos y frase
         self.espera = ""   # la imagen que se pedirá cuando la ventana deje de cambiar de tamaño
@@ -200,7 +204,8 @@ class App:
     # --- los paneles: solo se ve el del paso en que está
 
     def _panel_vacio(self, p):
-        ttk.Label(p, text="Tu video no se sube a ningún sitio: se lee directo de tu disco, pese lo que pese.", style="Menor.TLabel").grid(sticky="w")
+        ttk.Label(p, text="Puedes traducirla, pegarle un archivo .srt que ya tengas o guardar solo su audio.").grid(sticky="w")
+        ttk.Label(p, text="Tu video no se sube a ningún sitio: se lee directo de tu disco, pese lo que pese.", style="Menor.TLabel").grid(sticky="w", pady=(4, 0))
 
     def _panel_video(self, p):
         ttk.Label(p, textvariable=self.archivo, style="Titulo.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
@@ -249,8 +254,10 @@ class App:
         f.grid(row=11, column=0, columnspan=3, sticky="w", pady=(14, 0))
         self.boton = ttk.Button(f, text="Empezar", style="Principal.TButton", command=self.empezar, state="disabled")
         self.boton.grid(row=0, column=0)
+        self.boton_pegar = ttk.Button(f, text="Pegar un archivo .srt...", style="Normal.TButton", command=self.pegar)
+        self.boton_pegar.grid(row=0, column=1, padx=(10, 0))
         self.boton_solo_audio = ttk.Button(f, text="Guardar solo el audio...", style="Normal.TButton", command=lambda: self._mostrar("audio"))
-        self.boton_solo_audio.grid(row=0, column=1, padx=(10, 0))
+        self.boton_solo_audio.grid(row=0, column=2, padx=(10, 0))
 
     def _panel_audio(self, p):
         ttk.Label(p, text="Guardar solo el audio", style="Titulo.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
@@ -340,10 +347,11 @@ class App:
             caja.configure(state="disabled" if origen and origen.tipo == "subtitulo" else "readonly")
         (self.fila_api.grid if self.modo.get() == API else self.fila_api.grid_remove)()
         (self.nota.grid if self.avisos.get() else self.nota.grid_remove)()
-        self.boton.configure(state="normal" if self.video and not ocupado else "disabled")
+        self.boton.configure(state="normal" if self.origenes and not ocupado else "disabled")
+        self.boton_pegar.configure(state="normal" if self.video and not ocupado else "disabled")
         for boton in (self.boton_audio, self.boton_solo_audio):
             boton.configure(state="normal" if self.audios and not ocupado else "disabled")
-        self.boton_pausar.configure(state="disabled" if self.cancelar.is_set() else "normal")
+        self.boton_pausar.configure(state="disabled" if self.cancelar.is_set() else "normal", text="Pausar" if self.tarea == TRADUCIR else "Cancelar")
         self.raiz.update_idletasks()
         falta = self.raiz.winfo_reqheight() - self.pantalla.winfo_reqheight() + 110 - self.raiz.winfo_height()
         if falta > 0 and self.raiz.winfo_height() > 1:
@@ -392,13 +400,19 @@ class App:
             self.raiz.after_cancel(self.espera or "0")
             self.espera = self.raiz.after(250, lambda: self._proyectar(*self.escena))
 
+    def _frases(self):
+        """Lo que se lee en la película nueva, con su momento."""
+        if self.tarea == PEGAR:
+            return [(l, motor.sin_etiquetas(l.texto)) for l in self.mi_srt]
+        return [(l, self.proyecto.traduccion.get(l.id, l.texto)) for l in self.proyecto.lineas]
+
     def _escena_final(self):
-        """Una frase de la película, ya en español."""
-        t = self.proyecto.traduccion
-        buenas = [l for l in self.proyecto.lineas if 12 <= len(t.get(l.id, "")) <= 70 and "[" not in t[l.id]] or self.proyecto.lineas
-        l = buenas[len(buenas) * 2 // 5]
+        """Una frase de la película, tal como se verá."""
+        frases = self._frases()
+        buenas = [(l, t) for l, t in frases if 12 <= len(t) <= 70 and "[" not in t] or frases
+        l, texto = buenas[len(buenas) * 2 // 5]
         self.hablando = 0.0
-        self._proyectar(((l.inicio + l.fin) / 2,), t.get(l.id, l.texto))
+        self._proyectar(((l.inicio + l.fin) / 2,), texto)
 
     def avisar(self, mensaje):
         registrar(mensaje)
@@ -426,13 +440,11 @@ class App:
             self.salida = Path(salida) if salida and Path(salida).is_dir() else None
             trabajos = motor.trabajos_previos(self.video, self.salida)
         except (motor.ErrorUsuario, OSError) as e:
-            texto = motor.explicar(e) if isinstance(e, OSError) else str(e)
-            registrar(f"No se pudo abrir {ruta}: {texto}")
-            messagebox.showerror("No se pudo abrir", texto)
+            self._no_se_abre(ruta, e)
             return
         self.origenes = {p.nombre(): p for p in self.video.origenes()}
         self.caja_origen.configure(values=list(self.origenes))
-        self.origen.set(next(iter(self.origenes)))
+        self.origen.set(next(iter(self.origenes), ""))
         self.audios = {p.nombre_audio(): p for p in self.video.audios()}
         self.caja_audio.configure(values=list(self.audios))
         principal = next((p for p in self.video.origenes() if p.tipo == "audio"), None)   # evita comentarios del director
@@ -449,15 +461,22 @@ class App:
         self._poner_destino()
         self.avisar(f"Abierto: {self.video.ruta.name}")
         self._mostrar("video")
-        self._decir("¿La traducimos al español?")
+        self._decir("¿La traducimos al español?" if self.origenes else "¿Le pegamos unos subtítulos?")
         if trabajos:
             self._recuperar(trabajos[0])
+        elif not self.origenes:
+            self._advertir("Este video no tiene audio ni subtítulos de texto: no hay nada que traducir, pero sí puedes pegarle un archivo .srt.")
         elif self.origenes[self.origen.get()].tipo == "subtitulo":
             self._advertir("Este video ya trae subtítulos: los usaré, es más rápido y exacto que escuchar el audio.")
         propios = [p for p in self.video.pistas if p.tipo == "subtitulo" and p.es_espanol and not p.parcial]
         if propios and not trabajos:
             self._advertir(f"Ya trae subtítulos en español (pista {propios[0].indice + 1}). Quizá no necesites traducirlo.")
         self._proyectar(tuple(self.video.duracion * parte for parte in (0.2, 0.35, 0.5)))
+
+    def _no_se_abre(self, ruta, e):
+        texto = motor.explicar(e) if isinstance(e, OSError) else str(e)
+        registrar(f"No se pudo abrir {ruta}: {texto}")
+        messagebox.showerror("No se pudo abrir", texto)
 
     def _recuperar(self, trabajo):
         """Vuelve a poner los ajustes con los que se quedó este video, para seguir donde iba."""
@@ -538,13 +557,28 @@ class App:
         ruta = filedialog.asksaveasfilename(title="Dónde guardar el audio", initialdir=self.destino.get(), defaultextension=extension,
                                             initialfile=motor._recortar(self.video.ruta.stem) + extension, filetypes=[("Audio", "*" + extension)])
         if ruta:
-            self._lanzar(self._trabajo_audio, dict(video=self.video, pista=pista, formato=formato, ruta=ruta), con_proyecto=False)
+            self._lanzar(self._trabajo_audio, dict(video=self.video, pista=pista, formato=formato, ruta=ruta), AUDIO)
 
     def _trabajo_audio(self, video, pista, formato, ruta):
         self.cola.put(("listo", [motor.guardar_audio(video, pista, formato, ruta, *self._canales())]))
 
-    def _lanzar(self, funcion, opciones, con_proyecto=True):
-        if con_proyecto:
+    def pegar(self):
+        ruta = filedialog.askopenfilename(title="Elige el archivo .srt", initialdir=str(self.video.ruta.parent),
+                                          filetypes=[("Subtítulos", "*.srt *.SRT"), ("Todos", "*")])
+        if not ruta:
+            return
+        try:
+            self.mi_srt = motor.abrir_srt(ruta)
+        except (motor.ErrorUsuario, OSError) as e:
+            self._no_se_abre(ruta, e)
+            return
+        self._lanzar(self._trabajo_pegar, dict(video=self.video, srt=ruta, salida=self.salida or self.video.ruta.parent), PEGAR)
+
+    def _trabajo_pegar(self, video, srt, salida):
+        self.cola.put(("listo", [motor.pegar_srt(video, srt, salida, *self._canales())]))
+
+    def _lanzar(self, funcion, opciones, tarea=TRADUCIR):
+        if tarea == TRADUCIR:
             try:
                 self.proyecto = self._abrir_proyecto()
                 if self.de_cero.get() and funcion == self._trabajo:
@@ -558,6 +592,7 @@ class App:
                 messagebox.showerror("No se pudo empezar", motor.explicar(e) if isinstance(e, OSError) else str(e))
                 return
             self.proyecto.mostrar = lambda segundo, texto: self.cola.put(("escena", (segundo, texto)))
+        self.tarea = tarea
         self.cancelar.clear()
         self.avisos.set("")
         self.paso.set("Un momento...")
@@ -568,8 +603,8 @@ class App:
                 with SinDormir():
                     funcion(**opciones)
             except motor.Cancelado:
-                self.cola.put(("aviso", "En pausa. Pulsa Seguir cuando quieras: continúa donde quedó." if con_proyecto
-                               else "Cancelado. No se guardó el audio."))
+                self.cola.put(("aviso", "En pausa. Pulsa Seguir cuando quieras: continúa donde quedó." if tarea == TRADUCIR
+                               else "Cancelado. No se guardó nada."))
             except motor.ErrorUsuario as e:
                 self.cola.put(("error", str(e)))
             except OSError as e:
@@ -628,7 +663,7 @@ class App:
                     self.hilo = None
                     self._avance(None)
                     if self.estado == "trabajo":   # se pausó o falló: de vuelta a las opciones
-                        if self.proyecto and (self.proyecto.lineas or self.cancelar.is_set()):
+                        if self.tarea == TRADUCIR and (self.proyecto.lineas or self.cancelar.is_set()):
                             self.boton.configure(text="Seguir")
                         self._mostrar("video")
                     self.refrescar()
@@ -652,14 +687,15 @@ class App:
                 elif tipo == "listo":
                     self.avisar("¡Terminado!")
                     self.creados = dato
-                    de_audio = dato[0].suffix in {f[0] for f in motor.FORMATOS_AUDIO.values()}
-                    self.final.set("Audio guardado" if de_audio else "Listo, ya puedes verla en español")
-                    self.lista.set("\n".join(recortar(r.name, 80) for r in dato))
+                    self.final.set(self.tarea)
+                    self.lista.set("\n".join(recortar(r.name, 80) for r in dato)
+                                   + ("\nSe encienden y se apagan en el menú de subtítulos de tu reproductor." if self.tarea == PEGAR else ""))
                     self._mostrar("final")
-                    if de_audio:
+                    if self.tarea == TRADUCIR:
+                        self.boton.configure(text="Crear los archivos otra vez")
+                    if self.tarea == AUDIO:
                         self._decir("Audio guardado.")
                     else:
-                        self.boton.configure(text="Crear los archivos otra vez")
                         self._escena_final()
                     self._llamar_la_atencion()
         except queue.Empty:
@@ -704,16 +740,16 @@ class App:
             resto = pasado / hecho * (1 - parte)
             self.falta.set("falta menos de un minuto" if resto < 60 else f"faltan unos {resto / 60:.0f} min" if resto < 5400
                            else f"faltan unas {resto / 3600:.1f} horas")
-        if self.video and self.paso.get().startswith(("Sacando el audio", "Creando", "Guardando")):   # van en orden por el video
+        if self.video and self.paso.get().startswith(("Sacando el audio", "Creando", "Pegando", "Guardando")):   # van en orden por el video
             segundo = parte * self.video.duracion
-            en_espanol = self.paso.get().startswith("Creando") and self.proyecto
-            self._pasar_escena(segundo, next((self.proyecto.traduccion.get(l.id, l.texto) for l in self.proyecto.lineas
-                                              if l.inicio <= segundo <= l.fin + 1), "") if en_espanol else None)
+            frases = self._frases() if self.paso.get().startswith(("Creando", "Pegando")) else None
+            self._pasar_escena(segundo, None if frases is None else next((t for l, t in frases if l.inicio <= segundo <= l.fin + 1), ""))
 
     def pausar(self):
         self.cancelar.set()
-        self.avisar("Pausando...")
-        self._decir("Pausando...")
+        aviso = "Pausando..." if self.tarea == TRADUCIR else "Cancelando..."
+        self.avisar(aviso)
+        self._decir(aviso)
         self.refrescar()
 
     def cerrar(self):
