@@ -48,10 +48,12 @@ def caso(nombre, grupo):
     def deco(f): casos.append((nombre, grupo, f)); return f
     return deco
 
-@caso("sin audio ni subtítulos: lo dice", "a")
-def _(d): ff(*V, "-t", 2, d / "x.mp4"); espera(lambda: motor.analizar(d / "x.mp4"), "no tiene audio")
+@caso("sin audio ni subtítulos: se abre, pero no hay nada que traducir. Una foto no es un video", "a")
+def _(d):
+    ff(*V, "-t", 2, d / "x.mp4"); assert not motor.analizar(d / "x.mp4").origenes()
+    ff(*V, "-frames:v", 1, d / "x.jpg"); espera(lambda: motor.analizar(d / "x.jpg"), "No encontré en «x.jpg»")
 @caso("archivo que no es video", "a")
-def _(d): (d / "x.mkv").write_bytes(os.urandom(50000)); espera(lambda: motor.analizar(d / "x.mkv"), "No pude abrir", "no tiene audio")   # al azar, a veces parece un formato
+def _(d): (d / "x.mkv").write_bytes(os.urandom(50000)); espera(lambda: motor.analizar(d / "x.mkv"), "No pude abrir", "No encontré")   # al azar, a veces parece un formato
 @caso("archivo vacío", "a")
 def _(d): (d / "x.mp4").write_bytes(b""); espera(lambda: motor.analizar(d / "x.mp4"), "No pude abrir")
 @caso("MP4 cortado a la mitad de la descarga", "a")
@@ -231,6 +233,81 @@ def _(d):
     puntos = np.full((12, 4), -9.0); puntos[:, 0] = 0
     for paso, letra in ((2, 1), (3, 1), (6, 2), (9, 2)): puntos[paso, [0, letra]] = -9, 0
     assert cohere._repartir(puntos, [1, 2, 2], 0) == [(2, 4, 12), (6, 7, 12), (9, 10, 12)] and cohere._repartir(puntos[:1], [1, 2, 3], 0) == []
+
+def pega(d, video, suyo, salida=None):
+    """Pega un .srt: devuelve el video nuevo, lo que ve en él el programa y los subtítulos que lleva dentro."""
+    avisos.clear(); r = motor.pegar_srt(motor.analizar(video), suyo, salida or d, *canal()); assert not list(r.parent.glob("*.parcial")), "dejó restos"
+    ff("-i", r, "-map", "0:s:0", "-c", "copy", d / "leido.srt"); return r, motor.analizar(r), [(l.inicio, l.fin, l.texto) for l in motor.abrir_srt(d / "leido.srt")]
+@caso("pegar un .srt: va primero y encendido, con sus cursivas; lo demás y el original quedan igual", "f")
+def _(d):
+    (d / "m.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=5\ntitle=Uno\n"); (d / "f.ttf").write_bytes(b"\0\1\0\0" + os.urandom(500)); srt(d / "s.srt")
+    ff(*V, "-f", "lavfi", "-i", "sine", "-f", "lavfi", "-i", "sine=f=300", "-i", d / "s.srt", "-i", d / "m.txt", "-t", 6, "-map", 0, "-map", 1, "-map", 2, "-map", 3, "-map_metadata", 4, "-attach", d / "f.ttf", "-metadata:s:t", "mimetype=font/ttf", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default", d / "x.mkv")
+    (d / "mío.srt").write_text("1\n00:00:01,000 --> 00:00:02,500\n<i>¿Dónde</i> está?\n\n2\n00:00:03,000 --> 00:00:04,000\n{\\an8}<font color=\"#ffff00\">Aquí.</font>\n- 5 < 6 &amp; {7}\n")
+    antes, hay = (d / "x.mkv").read_bytes(), set(d.iterdir()); r, n, l = pega(d, d / "x.mkv", d / "mío.srt"); s = subprocess.run([FF, "-i", str(r)], capture_output=True, text=True).stderr
+    assert l == [(1, 2.5, "<i>¿Dónde</i> está?"), (3, 4, "{\\an8}<font color=\"#ffff00\">Aquí.</font>\n- 5 < 6 &amp; {7}")], l
+    assert [(p.idioma, p.titulo, p.predeterminada) for p in n.pistas if p.tipo == "subtitulo"] == [("spa", "Español (mi .srt)", True), ("eng", "", False)], n.pistas
+    huella = lambda f, m: subprocess.run([FF, "-v", "error", "-i", str(f), "-map", m, "-c", "copy", "-f", "md5", "-"], capture_output=True, text=True, check=True).stdout
+    assert all(huella(r, m) == huella(d / "x.mkv", m) for m in ("0:v", "0:a:0", "0:a:1")) and "Uno" in s and "Attachment" in s, s
+    assert (d / "x.mkv").read_bytes() == antes and set(d.iterdir()) - hay == {r, d / "leido.srt"} and r.name == "x - CON SUBTÍTULOS.mkv" and not [a for a in avisos if "OJO" in a], avisos
+@caso("un .srt con cualquier codificación y cualquier salto de renglón", "f")
+def _(d):
+    t = "1\n00:00:01,000 --> 00:00:02,000\n¿Mañana? ¡Sí, señor!\n\n2\n00:00:03,000 --> 00:00:04,000\n1984\n\n3\n00:00:05,000 --> 00:00:06,000\n- «Adiós»\n- Él no…\n"; bien = ["¿Mañana? ¡Sí, señor!", "1984", "- «Adiós»\n- Él no…"]
+    def lee(b): (d / "x.srt").write_bytes(b); return [l.texto for l in motor.abrir_srt(d / "x.srt")]
+    for salto in ("\n", "\r\n", "\r", "\r\r\n"):
+        for e in ("utf-8", "utf-8-sig", "utf-16", "cp1252"): assert lee(t.replace("\n", salto).encode(e)) == bien, (salto, e, lee(t.replace("\n", salto).encode(e)))
+    assert lee(b"\xef\xbb\xbf" + t.encode("cp1252")) == bien and lee((t + "\x1a").encode()) == bien   # la marca de UTF-8 donde no lo es; el fin de archivo de MS-DOS
+    assert lee(t.encode() + "\n4\n00:00:07,000 --> 00:00:08,000\nSubtítulos de Ana\n".encode("cp1252"))[:3] == bien   # dos codificaciones en el mismo archivo: no estropea lo demás
+    assert lee(t.replace("ñ", "\ufffd").encode()) == [x.replace("ñ", "\ufffd") for x in bien]   # ya venía estropeado: no lo empeora
+@caso("un .srt dañado o hecho a mano: se entiende lo que quería decir", "f")
+def _(d):
+    for t, espero in (("1\n00: 00: 01,500 -> 00: 00: 02, 000\nHola\n\n2\n00: 00: 03,000 -> 00: 00: 04,000\nAdiós", [(1.5, 2, "Hola"), (3, 4, "Adiós")]),   # pasado por un traductor
+                      ("WEBVTT\n\n00:01.5 --> 00:02 align:start\nHola\n\n00:03 —> 00:04.250\n1984\n\n1:00:05 → 1:00:06\nFin", [(1.5, 2, "Hola"), (3, 4.25, "1984"), (3605, 3606, "Fin")]),   # sin números ni horas
+                      ("1\n00:00:03,000 --> 00:00:04,000\nDespués\n2\n00:00:01,000 --> 00:00:02,000\nAntes\n3\n00:00:05,000 --> 00:00:06,000\n3", [(1, 2, "Antes"), (3, 4, "Después"), (5, 6, "3")]),   # desordenado y sin renglones vacíos
+                      ("1\n00:00:01,000 --> 00:00:02,000\nUno\n\ndos\n\n2\n00:00:05,000 --> 00:00:03,000\nAl revés\n\n3\n00:00:08,000 --> 00:00:09,000\n\n4\n00:00:08,000 --> 00:00:09,000\n<i> </i>\n", [(1, 2, "Uno\ndos"), (5, 7, "Al revés")]),
+                      ("1\n-00:00:02,000 --> 00:00:01,000\nHola\n\n2\n-00:00:05,000 --> -00:00:03,000\nNunca\n\n3\n00:00:00,000 --> 00:00:00,000\nCero", [(0, 1, "Hola"), (0, 2, "Cero")])):
+        (d / "x.srt").write_text(t); r = [(l.inicio, l.fin, l.texto) for l in motor.abrir_srt(d / "x.srt")]; assert r == espero, (t, r)
+@caso("lo que no es un .srt: lo dice y no crea nada", "f")
+def _(d):
+    ff(*V, "-f", "lavfi", "-i", "sine", "-t", 2, d / "x.mp4"); v = motor.analizar(d / "x.mp4"); s = d / "s"; s.mkdir()
+    for b in (b"", "Querida Ana:\nNos vemos a las 10:30.\n".encode(), os.urandom(50000), b"1\n00:00:01,000 --> 00:00:02,000\n\n", b"PK\x03\x04zzz", b"%PDF-1.7"):
+        (d / "x.srt").write_bytes(b); espera(lambda: motor.pegar_srt(v, d / "x.srt", s, *canal()), "«x.srt» no parece un archivo de subtítulos")
+    (d / "x.srt").write_text("{\\rtf1\\ansi 1\\\n00:00:01,000 --> 00:00:02,000\\\nHola}"); espera(lambda: motor.pegar_srt(v, d / "x.srt", s, *canal()), "sin formato")
+    with open(d / "peli.mkv", "wb") as f: f.truncate(8 * 10 ** 9)   # la película elegida por error: no la lee entera
+    t = time.time(); espera(lambda: motor.pegar_srt(v, d / "peli.mkv", s, *canal()), "no parece"); assert time.time() - t < 1 and not list(s.iterdir())
+@caso("pegar un .srt a formatos de todo tipo, también sin audio: cada frase en su momento", "f")
+def _(d):
+    import av
+    srt(d / "s.srt"); pitidos(d / "p.wav", [1, 4], 6); P = ["-i", d / "p.wav"]
+    for n, a in {"a.mp4": [*V, *P, "-i", d / "s.srt", "-map", 0, "-map", 1, "-map", 2, "-c:v", "libx265", "-c:s", "mov_text"], "b.mov": [*V, *P, "-c:v", "prores", "-c:a", "pcm_s24be"], "c.avi": [*V, *P, "-c:v", "mpeg4", "-bf", 2, "-c:a", "libmp3lame"],
+                 "d.ts": [*V, *P, "-c:a", "ac3", "-output_ts_offset", 5000], "e.webm": [*V, *P, "-c:v", "libvpx-vp9", "-c:a", "libopus"], "f.wmv": [*V, *P, "-c:v", "wmv2", "-c:a", "wmav2"], "g.mpg": [*V, *P, "-c:v", "mpeg2video", "-c:a", "mp2", "-r", 25],
+                 "h.mp4": [*V, "-an"], "i.mp4": [*V, "-itsoffset", 2, *P, "-map", 0, "-map", 1]}.items():
+        ff(*a, "-t", 8 if n == "i.mp4" else 6, d / n); _, v, l = pega(d, d / n, d / "s.srt"); assert [round(x[0], 2) for x in l] == [1, 2, 3] and abs(v.duracion - (8 if n == "i.mp4" else 6)) < .6, (n, l, v.duracion)
+        with av.open(str(v.ruta)) as c: p = next(c.demux(video=0)); assert abs(float(p.pts * p.time_base)) < .15, (n, p)
+        if v.audios(): t, _ = oye(proyecto(v, d), v.audios()[0]); assert cerca(t, [3, 6] if n == "i.mp4" else [1, 4], .2), (n, t)
+    assert sum(p.tipo == "subtitulo" for p in motor.analizar(d / "a - CON SUBTÍTULOS.mkv").pistas) == 2
+@caso("pegar un .srt no pisa ningún archivo y vale para nombres difíciles", "f")
+def _(d):
+    srt(d / "s.srt"); ff(*V, "-f", "lavfi", "-i", "sine", "-t", 4, d / "x.mkv"); suyo = d / "x - CON SUBTÍTULOS.mkv"; suyo.write_text("MIO")
+    a, b = pega(d, d / "x.mkv", d / "s.srt")[0], pega(d, d / "x.mkv", d / "s.srt")[0]; assert (a.name, b.name, suyo.read_text()) == ("x (2) - CON SUBTÍTULOS.mkv", "x (3) - CON SUBTÍTULOS.mkv", "MIO")
+    (d / "otro.en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n"); s = [(p.idioma, p.titulo, p.predeterminada) for p in pega(d, a, d / "otro.en.srt")[1].pistas if p.tipo == "subtitulo"]   # se puede repetir con otro idioma
+    assert s == [("eng", "Inglés (mi .srt)", True), ("", "Subtítulos (mi .srt)", False)], s
+    for n in ("100% real %03d [2024] (HD)", "-guion", "comillas \" y ' y `", "emoji 🎬 日本語 ñandú", "a;b&c|d$HOME", "puntos...v2.final", "dos\nrenglones", "concat:x", "x" * 250):
+        sub = d / f"c{abs(hash(n)) % 9999}"; sub.mkdir(); f, g = sub / (n[:251] + ".mkv"), sub / (n[:251] + ".srt"); shutil.copy(d / "x.mkv", f); shutil.copy(d / "s.srt", g)
+        try: assert len(pega(sub, f, g)[2]) == 3
+        except Exception as x: raise AssertionError(f"{n!r}: {type(x).__name__} {x}") from x
+@caso("avisa si el .srt es de otra versión; si se cancela o no cabe, no deja restos", "f")
+def _(d):
+    def hasta(s): (d / "s.srt").write_text(f"1\n00:00:05,000 --> 00:00:06,000\nHola\n\n2\n{motor._tiempo_srt(s)} --> {motor._tiempo_srt(s + 1)}\nAdiós\n")
+    ff("-f", "lavfi", "-i", "color=s=64x48:r=1", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", 900, "-c:v", "libx264", "-preset", "ultrafast", d / "x.mkv"); v = motor.analizar(d / "x.mkv")
+    for s, aviso in ((1300, "sigue hasta 00:21:40 y la película dura 00:15:00"), (300, "llega solo hasta 00:05:00 y la película dura 00:15:00"), (800, None), (903, None)):
+        hasta(s); r = pega(d, d / "x.mkv", d / "s.srt")[0]; r.unlink(); o = [a for a in avisos if "OJO" in a]; assert (aviso in o[0]) if aviso else not o, (s, o)
+    hay, para = set(d.iterdir()), threading.Event()
+    try: motor.pegar_srt(v, d / "s.srt", d, avisos.append, lambda f: para.set(), para); raise AssertionError("no se canceló")
+    except motor.Cancelado: pass
+    g, motor.shutil.disk_usage = motor.shutil.disk_usage, lambda c: type(g(c))(10 ** 9, 10 ** 9 - 1000, 1000)
+    try: espera(lambda: motor.pegar_srt(v, d / "s.srt", d, *canal()), "Falta espacio")
+    finally: motor.shutil.disk_usage = g
+    assert set(d.iterdir()) == hay
 
 if __name__ == "__main__":
     for nombre, grupo, f in casos:

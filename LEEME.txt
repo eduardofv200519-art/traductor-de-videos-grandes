@@ -55,6 +55,14 @@ QUÉ OBTIENES
     actores. El video original nunca se modifica.
   - La carpeta "pelicula - traduccion" guarda el avance. Bórrala al terminar.
 
+PEGAR UN .SRT QUE YA TIENES
+  Elige el video, pulsa "Pegar un archivo .srt..." y escoge tus subtítulos.
+  El programa crea "pelicula - CON SUBTÍTULOS.mkv" en la carpeta que diga
+  "Guardar en": la misma película, sin perder calidad, con tus subtítulos
+  dentro. Se encienden y se apagan en el menú de subtítulos de tu reproductor
+  (QuickTime no abre los .mkv; VLC, IINA o MKPlayer, sí). No escucha ni traduce
+  nada: tarda lo que tarde en copiarse el archivo. El original no se toca.
+
 GUARDAR SOLO EL AUDIO
   Elige el video, pulsa "Guardar solo el audio...", escoge la pista y el formato
   (MP3, M4A o WAV) y guárdalo. No hace falta traducir nada.
